@@ -1,0 +1,10 @@
+   Compiling shell-platform v0.1.0 (<project>/crates/shell-platform)
+   Compiling shell-bar v0.1.0 (<project>/crates/shell-bar)
+   Compiling shell-app v0.1.0 (<project>/crates/shell-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-app/cfe24f02504b0fb3/out/lite_shell-cfe24f02504b0fb3.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-bar/38bfe02526d82bab/out/shell_bar-38bfe02526d82bab.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-core/972dc2697bbcddd3/out/shell_core-972dc2697bbcddd3.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/e69001c3eff144c1/out/shell_fm-e69001c3eff144c1.exe)
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/045483a7f4749a54/out/lite_fm-045483a7f4749a54.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-platform/2c326080e1aa9129/out/shell_platform-2c326080e1aa9129.exe)

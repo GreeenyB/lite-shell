@@ -1,0 +1,4 @@
+    Checking shell-platform v0.1.0 (<project>/crates/shell-platform)
+    Checking shell-bar v0.1.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.1.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s

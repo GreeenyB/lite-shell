@@ -1,0 +1,13 @@
+//! Narrow Windows desktop boundary. No persistent SPI, registry or service changes.
+#![deny(unsafe_op_in_unsafe_fn)]
+#[cfg(windows)]
+mod native;
+#[cfg(any(windows, test))]
+mod policy;
+#[cfg(windows)]
+pub use native::*;
+
+#[cfg(all(windows, feature = "events"))]
+mod events;
+#[cfg(all(windows, feature = "events"))]
+pub use events::{WindowEvents, WINDOWS_CHANGED};

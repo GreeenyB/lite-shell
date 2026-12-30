@@ -1,0 +1,4 @@
+   Compiling shell-platform v0.1.0 (<project>/crates/shell-platform)
+   Compiling shell-bar v0.1.0 (<project>/crates/shell-bar)
+   Compiling shell-app v0.1.0 (<project>/crates/shell-app)
+    Finished `release` profile [optimized] target(s) in 3.96s

@@ -1,0 +1,6 @@
+theme = "dark"
+# Hides secondary Explorer bars only if --replace-bar is explicitly used.
+hide_secondary = false
+[modules]
+bar = true
+fm = true

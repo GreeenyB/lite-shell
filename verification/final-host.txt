@@ -1,0 +1,92 @@
+   Compiling shell-platform v0.1.0 (<project>/crates/shell-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running unittests src/main.rs (target/debug/build/shell-app/957c653e5825986c/out/lite_shell-957c653e5825986c)
+
+running 1 test
+test config_paths::no_devices_or_streams ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/shell-bar/6462b70db30f4678/out/shell_bar-6462b70db30f4678)
+
+running 4 tests
+test tests::optional_files_never_dispatch_when_disabled ... ok
+test tests::paging_shows_every_window ... ok
+test tests::tiles_stay_in_bounds_do_not_overlap ... ok
+test tests::visible_window_and_exit_commands_preserve_identity ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/shell-core/9690685edd787576/out/shell_core-9690685edd787576)
+
+running 17 tests
+test tests::backpressure ... ok
+test tests::bare_fm_leaves_switch ... ok
+test tests::bounded_config ... ok
+test desktop_policy::secondary_trays_require_explicit_consent ... ok
+test tests::config_default ... ok
+test tests::bom ... ok
+test tests::conflicting_modes ... ok
+test tests::dupe_config ... ok
+test tests::explicit_modes ... ok
+test tests::fifo ... ok
+test tests::fm_arg ... ok
+test tests::missing_paths ... ok
+test tests::no_arguments_safe ... ok
+test tests::reserved_mode ... ok
+test tests::theme_and_runtime_gate ... ok
+test tests::rejects_typos ... ok
+test tests::unknown_cli_rejected ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/shell-fm/72d96daee6ffc198/out/shell_fm-72d96daee6ffc198)
+
+running 4 tests
+test model::tests::docs_not_programs ... ok
+test model::tests::neutralize_bidi ... ok
+test model::tests::reject_device_names ... ok
+test model::tests::search_literal ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/shell-fm/8d8949face7bb1c4/out/lite_fm-8d8949face7bb1c4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/shell-platform/293f4d1d53c1cbb0/out/shell_platform-293f4d1d53c1cbb0)
+
+running 4 tests
+test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
+test policy::tests::handshake_default_primary_only ... ok
+test policy::tests::malformed_protocol_denied ... ok
+test policy::tests::secondary_explicit_opt_in ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_bar
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_fm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_platform
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

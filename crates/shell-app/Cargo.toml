@@ -1,0 +1,17 @@
+[package]
+name = "shell-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "lite-shell"
+path = "src/main.rs"
+[features]
+default = ["bar", "fm"]
+bar = ["dep:shell-bar"]
+fm = []
+[dependencies]
+shell-core.workspace = true
+[target.'cfg(windows)'.dependencies]
+shell-platform.workspace = true
+shell-bar = { workspace = true, optional = true }

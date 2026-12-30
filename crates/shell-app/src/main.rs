@@ -1,0 +1,217 @@
+//! Windows desktop overlay/temporary replacement. No registry or installation step.
+#![forbid(unsafe_code)]
+use shell_core::{parse_cli, Cli, Mode};
+use std::{error::Error, process::ExitCode};
+const HELP:&str="lite-shell 0.1.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+fn main() -> ExitCode {
+    match parse_cli(std::env::args_os().skip(1))
+        .map_err(Box::<dyn Error>::from)
+        .and_then(entry)
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("lite-shell: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+fn entry(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
+    match c.mode {
+        Mode::Help => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Mode::Version => {
+            println!("lite-shell {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
+    #[cfg(windows)]
+    {
+        native(c)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(
+            "Windows 10/11 required for GUI and recovery; Linux supports portable tests only"
+                .into(),
+        )
+    }
+}
+#[cfg(any(windows, test))]
+fn ordinary_component(name: &std::ffi::OsStr) -> bool {
+    let n = name.to_string_lossy();
+    if n.is_empty()
+        || n.ends_with(['.', ' '])
+        || n.chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+    {
+        return false;
+    }
+    let base = n
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) && !["LPT", "COM"].iter().any(|p| {
+        base.strip_prefix(p).is_some_and(|d| {
+            matches!(
+                d,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+#[cfg(windows)]
+fn read_config(path: &std::path::Path) -> std::result::Result<shell_core::Config, Box<dyn Error>> {
+    use std::{
+        io::Read,
+        os::windows::fs::MetadataExt,
+        path::{Component, Prefix},
+    };
+    // Do not canonicalize untrusted paths before checking local drive and each component.
+    if path.as_os_str().is_empty() {
+        return Err("empty path".into());
+    }
+    for part in path.components() {
+        if matches!(part, Component::ParentDir) {
+            return Err("config: explicit '..' not supported".into());
+        }
+        if let Component::Normal(name) = part {
+            if !ordinary_component(name) {
+                return Err("config: not an ordinary file name".into());
+            }
+        }
+    }
+    let abs = std::path::absolute(path)?;
+    let mut parts = abs.components();
+    let drive = match parts.next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(d) => d,
+            _ => return Err("Only local drive-letter config paths are supported".into()),
+        },
+        _ => return Err("local config required".into()),
+    };
+    if !shell_platform::is_local_drive_letter(drive) {
+        return Err("config must be on a local drive".into());
+    }
+    let mut head = std::path::PathBuf::new();
+    for part in abs.components() {
+        head.push(part);
+        match part {
+            Component::ParentDir => return Err("use a config path without '..'".into()),
+            Component::Normal(name) => {
+                if !ordinary_component(name) {
+                    return Err("config: invalid path component".into());
+                }
+                let m = std::fs::symlink_metadata(&head)?;
+                if m.file_attributes() & 0x400 != 0 {
+                    return Err("config through reparse points is not supported".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    if !abs.is_file() {
+        return Err("config must be a regular local file".into());
+    }
+    let mut s = String::new();
+    std::fs::File::open(abs)?
+        .take((shell_core::CONFIG_CAP + 1) as u64)
+        .read_to_string(&mut s)?;
+    Ok(shell_core::Config::parse(&s)?)
+}
+#[cfg(windows)]
+fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
+    match c.mode {
+        Mode::Watchdog(pid) => return Ok(shell_platform::run_watchdog(pid)?),
+        Mode::Restore => return Ok(shell_platform::emergency_restore()?),
+        _ => {}
+    }
+    let cfg = match c.config {
+        Some(path) => read_config(&path)?,
+        None => shell_core::Config::default(),
+    };
+    match c.mode {
+        Mode::Files(path) => {
+            if !cfg.modules.fm || !cfg!(feature = "fm") {
+                return Err("file browser disabled in config/build".into());
+            }
+            #[cfg(feature = "fm")]
+            {
+                use std::process::{Command, Stdio};
+                let here = std::env::current_exe()?;
+                let exe = here
+                    .parent()
+                    .ok_or("no parent directory")?
+                    .join("lite-fm.exe");
+                let mut cmd = Command::new(exe);
+                if let Some(p) = path {
+                    cmd.arg(p);
+                }
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                Ok(())
+            }
+            #[cfg(not(feature = "fm"))]
+            {
+                let _ = path;
+                Err("file browser feature omitted".into())
+            }
+        }
+        Mode::Try | Mode::Replace => {
+            if !cfg.modules.bar || !cfg!(feature = "bar") {
+                return Err("bar disabled; nothing changed".into());
+            }
+            #[cfg(feature = "bar")]
+            {
+                let instance = shell_platform::Instance::acquire()?;
+                let _ctrl = shell_platform::install_ctrl_handler()?;
+                shell_bar::run(
+                    cfg.modules.fm && cfg!(feature = "fm"),
+                    matches!(c.mode, Mode::Replace),
+                    &instance,
+                    cfg.theme,
+                    cfg.hide_secondary,
+                )?;
+                Ok(())
+            }
+            #[cfg(not(feature = "bar"))]
+            {
+                Err("no bar feature".into())
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+#[cfg(test)]
+mod config_paths {
+    use super::*;
+    #[test]
+    fn no_devices_or_streams() {
+        for s in [
+            "CON.txt",
+            "AUX",
+            "aux .log",
+            "COM¹.txt",
+            "LPT9.doc",
+            "a:stream",
+            "a.txt.",
+            "a ",
+            r"a\b",
+            "a|b",
+        ] {
+            assert!(!ordinary_component(s.as_ref()), "{s}");
+        }
+        for s in ["tệp.toml", "dev-kit.ini"] {
+            assert!(ordinary_component(s.as_ref()))
+        }
+    }
+}

@@ -1,0 +1,27 @@
+# Architecture • 0.1
+
+One Cargo workspace; no background service, network runtime, plugin loader, graphics framework, or replacement of the login shell. Explorer.exe stays alive. Single interactive session, standard user, Windows 10/11 x64.
+
+| Part | Ownership / interface |
+|---|---|
+| shell-core | Pure Rust: strict small TOML config, CLI, state, bounded action FIFO and Module trait; no Win32, threads, handles or unsafe. Portable unit tests run on Linux. |
+| shell-platform | Windows-only task/window inspection, feature-gated RAII out-of-context WinEvent subscription, activation, session singleton, stop event, authenticated child recovery helper, tray checks and AppBar RAII. |
+| shell-bar | Core Module implementation maps clicks to actions. A native window runs GetMessage and draws with GDI. Out-of-context WinEvent hooks coalesce changes; there is no loop enumerating windows on each clock tick. A low-frequency timer updates time/observes session health. |
+| shell-fm | Separate executable lite-fm.exe: native edit/list/button controls, bounded local directory model and explicit file actions. Standard OS file association, no shell command construction. |
+| shell-app | CLI/config composition root. Normal shell mode starts one bar; replacement adds a second, non-UI recovery process. --fm only starts the sibling process. |
+
+## Lifecycle
+
+1. Parse flags; no flag or --try never hides Explorer or reserves the work area. Config may disable features but cannot authorize replacement.
+2. Validate config and acquire a per-session mutex; initialize one optional Module with Context (small state store + bounded bus). Native events map into actions; domain code never receives pointers. Message pump sleeps when no work is pending.
+3. Only explicit --replace-bar arms the recovery child and snapshots genuinely visible Windows Explorer tray windows. Only the primary tray is selected unless the config explicitly opts into hiding secondary trays, which lack replacement bars. Child authenticates process and private-pipe handshake; no arbitrary HWNDs accepted on command line. It observes a real process handle (not PID reuse polling). If arming fails, replacement stops. After confirmation, the top bar negotiates an AppBar work-area reservation on the primary monitor.
+4. Normal stop removes the AppBar reservation and closes the helper pipe; the child re-shows surviving trays it hid. Rust drops run under panic=unwind. Console Ctrl+C requests normal exit. The helper handles abrupt parent termination; the parent detects helper exit and attempts restoration using its backup. Neither mechanism promises recovery after both are killed, a hung Explorer, a power failure or reboot.
+5. FM runs only when requested, not in-process, and has no daemon. Closing all FM processes releases their private memory. Runtime switches suppress behavior/allocations; they do not guarantee exactly zero additional resident bytes in a build containing a feature. Compile-time flags plus separate binaries are the way to exclude a module.
+
+## Add a module without growing default cost
+
+Make a small new workspace crate. Keep its model/actions testable without Windows; add a Win32-only adapter where required. Implement init/on_event/render/shutdown, map input to typed actions, and close all resources at the owner boundary. Add an **optional** dependency/feature in shell-app and explicit config opt-in. Do not auto-register a thread, timer, route, window class or state when disabled. Prefer a separate process for occasional features. Add tests for disabled/init failure/shutdown and repeat private working-set + system measurements on Windows.
+
+## Security and trust limits
+
+This software is not a sandbox. Use an ordinary user and a trusted, user-owned install directory. Standard Windows DLLs/associated handlers are outside the application's trust boundary. File actions are direct user gestures, local paths only, and opening untrusted documents still carries the risk of the chosen viewer. File links/reparse points, UNC/device paths and executable/shortcut types are intentionally restricted in the MVP. Never install in a directory writable by untrusted users. This is not a secure desktop; same-user processes can interact with windows/events, and Windows may refuse foreground activation under focus-stealing rules. Recovery involves Explorer only; no global hooks that inject DLLs, persistent registry edits, services, startup entries or elevated helpers.

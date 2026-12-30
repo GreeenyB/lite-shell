@@ -1,0 +1,80 @@
+# lite-shell 0.1.0 • Windows x64
+
+Thanh tác vụ Win32/GDI và trình duyệt tệp cục bộ bằng Rust, không cài dịch vụ hay đổi Windows shell. Mục tiêu là ít tài nguyên; đây **không phải** tuyên bố tiết kiệm RAM so với Explorer. Explorer vẫn chạy. Chỉ dùng bản thử trong tài khoản người dùng thông thường; không cần Run as Administrator.
+
+## Chạy từ ZIP
+
+Giải nén **cả thư mục** vào ổ cục bộ đáng tin cậy, giữ hai EXE cạnh nhau trong bin. Mở PowerShell ở thư mục đã giải nén:
+
+~~~powershell
+Get-FileHash .\bin\lite-shell.exe -Algorithm SHA256
+Get-FileHash .\bin\lite-fm.exe -Algorithm SHA256
+.\bin\lite-shell.exe --help
+.\bin\lite-shell.exe --try
+~~~
+
+Đối chiếu hash với SHA256SUMS. Hai EXE là build của dự án, **không ký Authenticode**; hash không phải chữ ký nhà phát hành. Không tắt SmartScreen/Defender và không cấp quyền admin. Có thể tự build từ source bên dưới.
+
+**Chạy --try trước:** thanh nằm sát cạnh trên màn chính, **không** giấu thanh Windows và không giữ chỗ làm việc. Nhấn tên cửa sổ để chuyển đến, nhấn cửa sổ đang active để thu nhỏ; nếu hết chỗ dùng nút chuyển trang. Windows có thể từ chối đưa cửa sổ lên trước. Nút Files mở trình duyệt tệp; Exit đóng thanh. Theme của thanh có light/dark; FM dùng điều khiển native theo Windows.
+
+~~~powershell
+.\bin\lite-shell.exe --try --config .\lite-shell.example.toml
+.\bin\lite-shell.exe --fm "$env:USERPROFILE\Documents"
+.\bin\lite-shell.exe --replace-bar
+# Lệnh này chạy từ terminal thứ hai cùng phiên đăng nhập để khôi phục:
+.\bin\lite-shell.exe --restore
+~~~
+
+Chỉ chọn **một** chế độ mỗi lần. Đóng --try trước khi dùng --replace-bar. Không có tùy chọn trong TOML tự động bật thay thế. Config mặc định không đọc thêm tệp nào. Với --config, dùng file UTF-8 trên ổ cục bộ (≤16 KiB); trường lạ gây lỗi. Ví dụ: `theme = "light"`, bên dưới mục `[modules]` đặt `fm = false` để bỏ nút Files và vô hiệu hóa lệnh --fm. Điều đó không ngăn người dùng trực tiếp chạy chương trình `lite-fm.exe` riêng đã cài. Đặt bar=false thì chế độ thanh từ chối chạy trước khi can thiệp Explorer.
+
+**--replace-bar** chỉ là ẩn cửa sổ thanh Explorer tạm thời, không kết thúc Explorer, không thay Winlogon. Chế độ này dùng thêm một tiến trình lite-shell.exe để khôi phục nếu tiến trình giao diện bị đóng đột ngột. Mặc định chỉ ẩn thanh Explorer chính; thanh phụ vẫn dùng được. Nếu muốn ẩn cả các thanh phụ dù không có thanh thay thế trên các màn đó, đặt khóa cấp cao nhất `hide_secondary = true` trong TOML **trước** `[modules]`. Bộ giám sát ghi nhận những thanh đang hiển thị được chọn; tạo một AppBar trên **màn chính** sau khi bộ giám sát đã sẵn sàng. Không ghi vĩnh viễn vùng làm việc; Windows/Explorer phân chia vùng này với các AppBar khác. Taskbar gốc có thể còn giữ mép dưới khi đang ẩn. Không có thanh thay thế riêng trên từng màn phụ. Ở --try không có tiến trình khôi phục.
+
+**Khôi phục:** Exit hoặc Ctrl+C ở cửa sổ terminal của tiến trình. Nếu giao diện không phản hồi, chạy --restore trong terminal thứ hai; nếu cần, kết thúc riêng tiến trình giao diện trong Task Manager, **để helper còn chạy**. Trường hợp đã dừng cả hai, --restore là phương án cuối để yêu cầu các thanh Explorer hợp lệ hiện lại; không còn snapshot ban đầu nên có thể làm hiện cả thanh trước đó đã ẩn. Nếu Explorer treo thì dùng Ctrl+Shift+Esc → chọn Windows Explorer → Restart. Không kết thúc cả cây tiến trình trong thử nghiệm crash bình thường. Khi đăng xuất/khởi động lại, do không có thiết lập tự chạy, Windows tiếp tục dùng Explorer mặc định. Không hứa khôi phục tuyệt đối nếu Explorer lỗi, helper và app cùng bị kill hoặc phiên bị đóng bất thường.
+
+## Trình duyệt tệp
+
+Dùng `lite-fm.exe [đường-dẫn-thư-mục-cục-bộ]` hoặc nút Files. Hiển thị thư mục đang xem, Up để lên, double-click hoặc Enter để vào thư mục/mở tệp; Backspace lên một cấp, F5 tải lại, Ctrl+L để lọc tên trong **thư mục hiện tại**, Ctrl+C (khi focus danh sách) để chép đường dẫn. Không tìm kiếm đệ quy. Cố ý giới hạn 4.096 mục trên mỗi lần đọc; nên dùng Explorer đầy đủ với thư mục lớn hoặc ổ mạng. Không xóa/sửa/di chuyển tệp, không preview tệp, không tự chạy chương trình/script. Chỉ mở loại văn bản, hình, media hoặc PDF trong allowlist bằng ứng dụng mặc định; các tệp khác có thể copy path. Các đường UNC/thiết bị/ổ mạng/reparse point không hỗ trợ. Ứng dụng mặc định có thể tự truy cập mạng; lite-shell không tự tạo kết nối. Tuyệt đối không xem allowlist là công cụ cách ly tài liệu lạ.
+
+## Tự build và test
+
+Cần Rust stable và bộ linker x64 cho Windows (ví dụ MSVC Build Tools với Windows SDK để build bằng Rust MSVC). Không phải cài toolchain để chạy EXE sẵn. Mở PowerShell ở thư mục chứa Cargo.toml:
+
+~~~powershell
+cargo test --workspace --locked
+cargo build --release --locked -p shell-app -p shell-fm
+.\target\release\lite-shell.exe --try
+# Chỉ thanh, không tính năng khởi chạy FM; đừng phân phối EXE FM:
+cargo build --release --locked -p shell-app --no-default-features --features bar
+~~~
+
+Linux: `cargo test --workspace --locked`. Để cross-build cần std Rust cho `x86_64-pc-windows-gnu` và trình liên kết GNU MinGW x64 tương thích trên PATH, rồi `cargo build --target x86_64-pc-windows-gnu --release --locked -p shell-app -p shell-fm`. Chi tiết phiên bản/lệnh build bản đính kèm: BUILD_REPORT.md. Không có installer, updater, autostart, thay đổi registry/bảo mật hoặc dịch vụ. Không có môi trường nền cho module chưa khởi chạy. Cờ biên dịch bỏ mã feature; với feature còn trong binary nhưng bị tắt lúc chạy, **không hứa 0 byte RAM**.
+
+## Checklist Windows thật (chưa chạy trên cloud)
+
+1. Thử --try trên tài khoản thường. So sánh vị trí/cỡ cửa sổ maximize và trạng thái taskbar với trước khi chạy. Mở, đổi tên, thu nhỏ, đóng cửa sổ; kiểm tra danh sách và nút. Thử DPI 100/150/200%, hai màn; chọn light/dark.
+2. Mở FM, vào/lên thư mục có dấu, lọc, mở một .txt vô hại, copy path, F5; đóng FM và xác nhận PID riêng biến mất. Không mở tệp không tin cậy.
+3. Ghi nhận taskbar từng màn và work area ban đầu; chuẩn bị terminal để chạy --restore. Bật --replace-bar; kiểm tra maximize, Exit/ Ctrl+C. Lặp lại với --restore. Nếu sai, chưa dùng như giao diện hằng ngày.
+4. Trong VM/tài khoản thử, đóng riêng tiến trình thanh (không phải helper) và quan sát taskbar khôi phục. Thử khi Explorer restart hoặc thay đổi màn hình; thoát và mở lại nếu topology thay đổi. Kiểm tra có thể mở Task Manager. Không đặt ứng dụng vào Startup.
+5. So sánh RAM và ghi lại build Windows, số màn/DPI, số cửa sổ, trạng thái FM, thời gian ổn định, cấu hình TOML. Đừng kết luận từ dung lượng EXE.
+
+### Đo RAM
+
+Để nguyên các cửa sổ, chờ 60 giây ở mỗi pha, chạy cùng số mẫu, lặp lại vài vòng để giảm nhiễu. Dùng script local ở terminal khác (không đổi execution policy của máy):
+
+~~~powershell
+.\tools\measure-ram.ps1 -Phase native
+# Sau khi khởi động --try:
+.\tools\measure-ram.ps1 -Phase try
+# Đóng --try, bật --replace-bar:
+.\tools\measure-ram.ps1 -Phase replacement
+# Mở FM rồi:
+.\tools\measure-ram.ps1 -Phase fm-open
+# Đóng FM và bar:
+.\tools\measure-ram.ps1 -Phase after-exit
+~~~
+
+CSV lưu `PrivateWorkingSetB` (RAM riêng đang resident), `PrivateBytesB` (commit riêng, không phải RAM resident), số PID cho từng nhóm **bao gồm cả helper**, `SystemAvailableB`, `SystemUsedApproxB`, `SystemCommittedB`. Không cộng bộ nhớ shared giữa các tiến trình rồi gọi đó là RAM tiết kiệm. Hãy so sánh trung vị của cùng pha với native, nhìn cả hệ thống và tiến trình Explorer; page cache/ứng dụng nền có thể làm nhiễu. Không có số đo RAM Windows thật trong bản bàn giao.
+
+Xem ARCHITECTURE.md để thêm module. Xem BUILD_REPORT.md để phân biệt phần đã test và phần cần test thật.
+
+V0.1 không thay Start/Search/notification area hoặc toàn bộ desktop. --try là overlay có thể che hàng pixel đầu của ứng dụng; --replace-bar mới xin giữ chỗ. Các nút trên thanh dùng chuột để tránh lấy focus khi đang gõ ở cửa sổ khác.

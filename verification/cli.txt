@@ -1,0 +1,10 @@
+lite-shell 0.1.0
+  --try                overlay; native taskbar stays visible (default)
+  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard
+  --restore            ask the running session to restore Explorer
+  --fm [LOCAL_PATH]    open the separate file browser
+  --config <PATH>      strict local TOML; never enables replacement
+  --help | --version
+Exit using the bar's Exit button or Ctrl+C in its console.
+lite-shell 0.1.0
+lite-shell: Unknown option "--unknown"; try --help
