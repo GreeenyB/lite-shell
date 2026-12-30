@@ -1,16 +1,3 @@
-    Checking equivalent v1.0.3
-    Checking hashbrown v0.17.2
-    Checking winnow v0.7.15
-    Checking shell-platform v0.5.0 (<project>/crates/shell-platform)
-    Checking serde_core v1.0.230
-    Checking indexmap v2.15.0
-    Checking serde v1.0.230
-    Checking serde_spanned v0.6.9
-    Checking toml_datetime v0.6.11
-    Checking toml_edit v0.22.27
-    Checking toml v0.8.23
-    Checking shell-core v0.5.0 (<project>/crates/shell-core)
-    Checking shell-fm v0.5.0 (<project>/crates/shell-fm)
-    Checking shell-bar v0.5.0 (<project>/crates/shell-bar)
-    Checking shell-app v0.5.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.22s
+$ cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+    Checking shell-bar v0.6.0 (<project>/crates/shell-bar)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s

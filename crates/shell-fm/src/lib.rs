@@ -348,37 +348,132 @@ pub mod model {
             .fold(0u64, u64::saturating_add)
     }
 
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum FmTheme {
+        #[default]
+        Dark,
+        Light,
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Palette {
+        pub background: u32,
+        pub surface: u32,
+        pub raised: u32,
+        pub pressed: u32,
+        pub border: u32,
+        pub text: u32,
+        pub muted: u32,
+        pub accent: u32,
+        pub selection: u32,
+        pub selected_text: u32,
+    }
+    pub fn palette(theme: FmTheme) -> Palette {
+        match theme {
+            FmTheme::Dark => Palette {
+                background: 0x101318,
+                surface: 0x171c24,
+                raised: 0x252b35,
+                pressed: 0x334154,
+                border: 0x414b5b,
+                text: 0xf1f4f8,
+                muted: 0xa7b6c8,
+                accent: 0x79c0ff,
+                selection: 0x234b70,
+                selected_text: 0xf6faff,
+            },
+            FmTheme::Light => Palette {
+                background: 0xf4f6fa,
+                surface: 0xffffff,
+                raised: 0xe9eef5,
+                pressed: 0xdce6f3,
+                border: 0xbcc9da,
+                text: 0x18243a,
+                muted: 0x526478,
+                accent: 0x0d5da8,
+                selection: 0xd5e8ff,
+                selected_text: 0x132e50,
+            },
+        }
+    }
+    pub fn sort_from_column(sort: Sort, col: i32) -> Option<Sort> {
+        let key = match col {
+            0 => SortKey::Name,
+            1 => SortKey::Size,
+            2 => SortKey::Modified,
+            _ => return None,
+        };
+        Some(Sort {
+            key,
+            descending: sort.key == key && !sort.descending,
+        })
+    }
+    pub fn view_cells(e: &Entry) -> [String; 3] {
+        let prefix = match e.kind {
+            Kind::Dir => "[DIR] ",
+            Kind::File => "",
+            Kind::Blocked => "[skip] ",
+        };
+        let size = if e.kind == Kind::File {
+            e.size.map(size_text).unwrap_or_else(|| "--".into())
+        } else {
+            "--".into()
+        };
+        [
+            format!("{prefix}{}", label(&e.name)),
+            size,
+            modified_text(e.modified),
+        ]
+    }
     #[derive(Debug, PartialEq, Eq)]
     pub struct FmArgs {
         pub start: Option<std::path::PathBuf>,
         pub favorites: Option<std::path::PathBuf>,
+        pub theme: FmTheme,
+        pub glass: bool,
     }
     pub fn parse_cli<I: IntoIterator<Item = OsString>>(args: I) -> Result<FmArgs, String> {
         let mut it = args.into_iter().peekable();
         let mut favorites = None;
-        if it.peek().is_some_and(|x| x == "--favorites") {
-            it.next();
-            if !cfg!(feature = "favorites-config") {
-                return Err("This build omits favorites-config. Rebuild with --features fm,favorites-config.".into());
+        let mut theme = None;
+        let mut glass = None;
+        while it
+            .peek()
+            .is_some_and(|x| x.to_string_lossy().starts_with('-'))
+        {
+            let flag = it.next().expect("peek above");
+            match flag.to_str(){
+                Some("--theme")=>{
+                    if theme.is_some(){return Err("Duplicate --theme.".into());}
+                    theme=Some(match it.next().as_deref().and_then(OsStr::to_str){
+                        Some("dark")=>FmTheme::Dark,Some("light")=>FmTheme::Light,
+                        _=>return Err("--theme requires dark or light.".into())
+                    });
+                },
+                Some("--glass"|"--no-glass")=>{
+                    if glass.is_some(){return Err("Choose either --glass or --no-glass once.".into());}
+                    glass=Some(flag=="--glass");
+                },
+                Some("--favorites")=>{
+                    if favorites.is_some(){return Err("Duplicate --favorites.".into());}
+                    if !cfg!(feature="favorites-config"){
+                        return Err("This build omits favorites-config. Rebuild with --features fm,favorites-config.".into());
+                    }
+                    favorites=Some(it.next().filter(|x|!x.is_empty()&&!x.to_string_lossy().starts_with('-'))
+                        .ok_or_else(||"Missing local TOML filename after --favorites.".to_owned())?.into());
+                },
+                _=>return Err("Usage: lite-fm.exe [--theme dark|light] [--glass|--no-glass] [--favorites LOCAL_TOML_PATH] [LOCAL_DIRECTORY]".into())
             }
-            favorites = Some(
-                it.next()
-                    .filter(|x| !x.is_empty() && !x.to_string_lossy().starts_with('-'))
-                    .ok_or_else(|| "Missing local TOML filename after --favorites.".to_owned())?
-                    .into(),
-            );
         }
         let start = it.next().map(std::path::PathBuf::from);
-        if it.next().is_some()
-            || start
-                .as_ref()
-                .is_some_and(|p| p.as_os_str().is_empty() || p.to_string_lossy().starts_with('-'))
-        {
-            return Err(
-                "Usage: lite-fm.exe [--favorites LOCAL_TOML_PATH] [LOCAL_DIRECTORY]".into(),
-            );
+        if it.next().is_some() || start.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+            return Err("Usage: lite-fm.exe [--theme dark|light] [--glass|--no-glass] [--favorites LOCAL_TOML_PATH] [LOCAL_DIRECTORY]".into());
         }
-        Ok(FmArgs { start, favorites })
+        Ok(FmArgs {
+            start,
+            favorites,
+            theme: theme.unwrap_or_default(),
+            glass: glass.unwrap_or(true),
+        })
     }
     #[cfg(feature = "favorites-config")]
     pub const SAVED_LIMIT: usize = 12;
@@ -1125,6 +1220,78 @@ path = 'D:\'
                 "C:\\foo.",
             ] {
                 assert!(explorer_select_fragment(p.as_ref()).is_err(), "{p:?}");
+            }
+        }
+
+        #[test]
+        fn fm_theme_flags_and_defaults() {
+            let call = |args: &[&str]| parse_cli(args.iter().map(|s| OsString::from(*s)));
+            let d = call(&[]).unwrap();
+            assert_eq!(d.theme, FmTheme::Dark);
+            assert!(d.glass);
+            let light = call(&["--theme", "light", "--no-glass", "folder"]).unwrap();
+            assert_eq!(light.theme, FmTheme::Light);
+            assert!(!light.glass);
+            assert_eq!(light.start, Some("folder".into()));
+            assert!(call(&["--theme", "blue"]).is_err());
+            assert!(call(&["--theme", "light", "--theme", "dark"]).is_err());
+            assert!(call(&["--glass", "--no-glass"]).is_err());
+            assert!(call(&["folder", "--theme", "light"]).is_err());
+            #[cfg(feature = "favorites-config")]
+            assert_eq!(
+                call(&["--glass", "--favorites", "x.toml", "--theme", "light"])
+                    .unwrap()
+                    .favorites,
+                Some("x.toml".into())
+            );
+        }
+        #[test]
+        fn report_cells_and_column_sort() {
+            let t = std::time::UNIX_EPOCH;
+            let e = Entry::new("Tài liệu.PDF".into(), Kind::File, Some(1536), Some(t));
+            assert_eq!(
+                view_cells(&e),
+                ["Tài liệu.PDF", "1.5 KiB", "1970-01-01 00:00"]
+            );
+            let dir = Entry::new("Folder".into(), Kind::Dir, Some(999), None);
+            assert_eq!(view_cells(&dir), ["[DIR] Folder", "--", "--"]);
+            let sort = sort_from_column(Sort::default(), 0).unwrap();
+            assert_eq!(sort.key, SortKey::Name);
+            assert!(sort.descending);
+            let by_size = sort_from_column(sort, 1).unwrap();
+            assert_eq!(by_size.key, SortKey::Size);
+            assert!(!by_size.descending);
+            assert_eq!(sort_from_column(by_size, 2).unwrap().key, SortKey::Modified);
+            assert!(sort_from_column(sort, -1).is_none());
+            assert!(sort_from_column(sort, 3).is_none());
+        }
+        #[test]
+        fn palette_solid_text_contrast() {
+            fn lum(rgb: u32) -> f64 {
+                let c = |s: u32| {
+                    let x = ((rgb >> s) & 255) as f64 / 255.;
+                    if x <= 0.04045 {
+                        x / 12.92
+                    } else {
+                        ((x + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+            }
+            for theme in [FmTheme::Dark, FmTheme::Light] {
+                let p = palette(theme);
+                for (fg, bg) in [
+                    (p.text, p.background),
+                    (p.text, p.surface),
+                    (p.text, p.raised),
+                    (p.text, p.pressed),
+                    (p.muted, p.raised),
+                    (p.selected_text, p.selection),
+                ] {
+                    let a = lum(fg);
+                    let b = lum(bg);
+                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+                }
             }
         }
     }

@@ -1,55 +1,60 @@
-# Báo cáo build và kiểm tra • lite-shell 0.5.0
+# Báo cáo build và kiểm tra • lite-shell 0.6.0
 
-**Trạng thái:** đủ mã nguồn, hai EXE Windows x64 và CI workflow, sẵn sàng thử bản --try. Build/test/lint và PE kiểm trong Dot cloud thành công. Chưa chạy GUI v0.5.0 trên Windows thật, chưa đo RAM/handle của bản này, chưa xác nhận Explorer highlight thực tế, chưa chạy hosted GitHub Actions.
+**Trạng thái:** source, hai EXE Windows x64, cấu hình và workflow CI đã build/test/lint trên Dot cloud; sẵn sàng thử bằng `--try`. Chưa chạy GUI hoặc đo RAM của v0.6.0 trên Windows thật. Chưa xác nhận hiệu ứng Acrylic/Mica, DPI/giãn màn, biểu hiện ListView hoặc reserve/restore AppBar trên kit Windows. Hosted CI chưa chạy.
 
-## Toolchain
+## Toolchain và bản release
 
-- Debian 13 x86-64; Rust/Cargo 1.101.0, rustfmt/clippy; LLVM-MinGW 20261215 MSVCRT LLVM 23.1.8 + GCC cross-runtime 14.2.0. Cài user-space, không root, đối chiếu checksum installer/linker chính thức và metadata/chữ ký/hash runtime Debian.
-- Trước project build, Hello World chạy Linux thành công và cross-link PE32+ Windows x64. Hello EXE SHA-256 `24cb23ad78bad6f596e0f0223d595293833fd4c827837f01b9f5c476a2cc0a2f`. Không thực thi trên Windows ở cloud.
-- Release `opt-level="s"`, LTO, codegen-units=1, strip=true, **panic="unwind"**. Cargo.lock ghim dependency; không thêm crate bên thứ ba mới. Status compiled opt-in: source mặc định off; EXE shell kèm ZIP build với `--features shell-app/status`, config mặc định vẫn status=false. Bản FM kèm ZIP có feature favorites-config; không đọc TOML nếu thiếu flag.
-- GNU cross-link kết hợp dùng `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=<prefix>/bin/x86_64-w64-mingw32-gcc` và `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=<GCC14-lib-dir> --remap-path-prefix=<workspace>=/build"`. Không gói toolchain cùng sản phẩm.
+- Debian 13 x86-64; Rust/Cargo 1.101.0, rustfmt 1.12.0, Clippy 0.1.101; LLVM-MinGW 20261215 MSVCRT LLVM 23.1.8 và GCC GNU cross-runtime 14.2.0. Cài user-space, đối chiếu checksum installer/linker chính thức và metadata/chữ ký/hash runtime Debian.
+- Hello Linux biên dịch và chạy PASS trước project. Hello Windows GNU link PE32+ x64 PASS, SHA-256 `d09118c7f3582ea71bb9e0c3be66b7545989007dd0f7e913e0cd4cd64e20aa69`; không chạy EXE Windows trong cloud.
+- Release giữ `opt-level="s"`, LTO, codegen-units=1, strip=true, **panic="unwind"**. Cargo.lock ghim dependency; không thêm crate bên thứ ba. Bản gửi build với `--features shell-app/status`, config mặc định vẫn status=false. FM favorites-config là feature tách; không đọc favorites TOML nếu thiếu flag.
+- GNU cross-link: `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=<prefix>/bin/x86_64-w64-mingw32-gcc` và `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=<GCC14-lib-dir> --remap-path-prefix=<workspace>=/build"`. Toolchain Windows GNU cần windres (target-prefixed hoặc WINDRES) để nhúng manifest. MSVC dùng /MANIFEST:EMBED với /MANIFESTINPUT; chưa link MSVC tại cloud. Không gói toolchain.
 
-## Kết quả trên source cuối
+## Kết quả kiểm chứng trên source cuối
 
 | Kiểm tra | Kết quả |
 |---|---|
 | cargo fmt --all --check | PASS |
-| cargo test --locked --offline --workspace --all-features (Linux) | **84/84 PASS**, 0 failed: core 34, bar 14, platform 10, FM 19, app 1 + CLI integration 6 |
-| cargo test --locked --offline --workspace (Linux, status compile-off mặc định) | **80/80 PASS** (bar 10, các nhóm còn lại như trên) |
-| cargo test --locked --offline -p shell-fm --no-default-features --features fm | **17/17 PASS**, parser Favorites đã loại |
-| cargo clippy --locked --offline --workspace --all-targets [--all-features] -- -D warnings (Linux, cả default lẫn all-features) | PASS, không cảnh báo |
-| Cùng Clippy với --target x86_64-pc-windows-gnu (default và all-features) | PASS, không cảnh báo |
-| Clippy FM feature-off Linux & Windows, --all-targets -D warnings | PASS |
-| cargo test --locked --offline --workspace --all-features --no-run --target x86_64-pc-windows-gnu | PASS, cross-link test harness, không chạy Win32 |
-| cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app | PASS bản ordinary status compile-off |
+| cargo test --locked --offline --workspace --all-features (Linux) | **100/100 PASS**; core 37, bar 19, platform 15, FM 22, app 1 + CLI integration 6 |
+| cargo test --locked --offline --workspace (Linux, status compile-off) | **96/96 PASS**, bar 15; các nhóm còn lại như trên |
+| cargo test --locked --offline -p shell-fm --no-default-features --features fm | **20/20 PASS**, không parser favorites |
+| cargo clippy --locked --offline --workspace --all-targets [--all-features] -- -D warnings (Linux default và all-features) | PASS, 0 warnings |
+| Cùng Clippy với --target x86_64-pc-windows-gnu (default và all-features) | PASS, 0 warnings |
+| Clippy FM feature-off Linux & Windows --all-targets -D warnings | PASS |
+| cargo check --locked --offline -p shell-app --no-default-features (none / bar / fm / status riêng, Linux + Windows GNU) | **8/8 PASS** |
+| cargo test --locked --offline --workspace --all-features --target x86_64-pc-windows-gnu --no-run | PASS, link 7 test executable, không chạy Win32 |
+| cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app | PASS, ordinary compile-off |
 | cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app -p shell-fm --features shell-app/status | PASS, hai EXE bản giao |
-| cargo check --locked --offline -p shell-app --target x86_64-pc-windows-gnu --no-default-features (không feature, bar riêng, fm riêng, status riêng) | PASS |
-| PE import audit feature-off / feature-on | PASS: ordinary shell **không** import GetSystemPowerStatus hoặc GlobalMemoryStatusEx; bản giao có đúng 2 API này. Runtime-off lazy gating còn được kiểm từ source, chưa đo Windows |
-| CLI Linux thật | --version 0.5.0 / --help / print default và check config mặc định/ví dụ/status=true hợp lệ; sai position/clock/unknown_key và xung đột mode trả lỗi, --bogus trả lỗi |
-| Win32 GUI, RAM/handles, power/nguồn, Explorer highlight, recovery và CI hosted | **Chờ Windows thật / CI thực chạy** |
+| PE audit status | ordinary shell không import GetSystemPowerStatus và GlobalMemoryStatusEx; bản kèm có cả hai, runtime default off |
+| PE audit DWM / native manifest | PASS, DwmSetWindowAttribute/DwmExtendFrameIntoClientArea/CreateDIBSection/BitBlt của dock; không UpdateLayeredWindow; RT_MANIFEST type 24 ID1, Common Controls v6.0.0.0, asInvoker/uiAccess=false trong FM |
+| CLI Linux thật | --version 0.6.0, --help, print/check mặc định/ví dụ/variant; sai position/clock/unknown/layout/window_style/glass và mode xung đột/bogus trả lỗi |
+| Windows GUI, visual, RAM, resource counters, DPI, restore thực tế, hosted CI | **Chờ Windows thật / GitHub CI** |
 
-Test mới phủ status mặc định false, đọc giả lập hợp lệ/unknown/no battery/overflows, layout opt-in/narrow; FM Escape theo focus, exact metadata formatting, fragment Explorer cho Unicode/spaces/EXE/ZIP và từ chối thành phần bất thường. Kiểm lại sau khi sửa syntax chọn mục theo grammar Explorer.
+Test mới kiểm định default bottom/floating, ba kiểu window_style, centering/width/margins/rounding, clip và hitbox không chồng, pagination cho 100/125/150/200% DPI và các biên; tính premultiply, RGB không vượt alpha, alpha 0, phép source-over, pixel coverage cạnh bo và phục hồi coverage từ composite đen/trắng. Các test pixel chạy trên dữ liệu giả lập xác định, không phải ảnh chụp DWM. FM thêm test strict theme, palette/tương phản và formatting native. Log thật trong verification/. Không lấy số test Windows đã link làm số test đã chạy.
 
-## Bản nhị phân đã build
+## Bản nhị phân đã build (dung lượng file, không phải RAM)
 
-| File | Kích thước file (không phải RAM) | SHA-256 |
+| File | Bytes | SHA-256 |
 |---|---:|---|
-| bin/lite-shell.exe | 664,064 B (648.5 KiB) | ef56b0181880f2190b0a9fa361b544f8b9fd71507bb276c220656efe89acdf4a |
-| bin/lite-fm.exe | 585,728 B (572.0 KiB) | 39beed0345aee389376875ff7f9db079f01fca2e7d3047a8c08768fa4761c594 |
+| bin/lite-shell.exe | 693248 | a2eb400882da602e732b7a4365cee00ac54c32f4ecdcd44d9fbb7877cd8fe6e4 |
+| bin/lite-fm.exe | 598528 | 2bde1c3ddee4f424b13d7c6075d9f311133c24100dbffe8e17426c60a079ce4a |
 
-PE32+ x64; hai DllCharacteristics 0x8160 (ASLR/high entropy/NX). lite-shell CUI cho CLI/Ctrl+C, lite-fm GUI. Import trực tiếp DLL hệ thống Windows; không thấy WinHTTP/WinINet/Winsock hay API registry write/inject/terminate process. Không phát hành phụ thuộc DLL bên ngoài, EXE chưa ký Authenticode. Kiểm import không phải cam kết hành vi của toàn OS hoặc chương trình người dùng ghim.
+PE32+ x64, DllCharacteristics 0x8160 (ASLR/high-entropy/NX), shell CUI cho CLI/Ctrl+C, FM GUI. Kiểm import độc lập chỉ thấy DLL hệ thống Windows và không thấy API trực tiếp kết nối mạng/ghi registry/inject/force-kill được rà. Không gói DLL ngoài, EXE chưa ký Authenticode. Kiểm import không chứng minh mọi hành vi của OS hoặc ứng dụng mà người dùng mở.
 
-## Rà soát độc lập, an toàn và giới hạn
+## Rà soát thiết kế và an toàn
 
-- **Status:** `status` compile feature opt-in. Feature-off không có module query/field/native imports nêu trên. Bản feature-on có Option<Box<StatusState>> lazy closure, chỉ tạo sampler hoặc gọi API nếu TOML status=true. Initial + 15s qua HEALTH tick 1s sẵn có, không thêm timer/thread/network; giá trị thay đổi mới yêu cầu redraw. Label AC/NO AC/AC ?, BAT n%/NO BAT/BAT ?, SYS RAM n% free hoặc ?. RAM là phần trăm available/total vật lý, không phải process RAM. Unknown/failed API không bịa số. Tile bị ẩn khi quá hẹp/launcher để không phá điều khiển. Chưa đo power/GUI Windows.
-- **Bar:** marker window active, pin và hover dùng stock brush/GDI ownership cũ; invalidates chỉ khi hover thay đổi. Sau focus/minimize/close lên lịch coalesced refresh bằng timer sự kiện sẵn có, không polling vòng nền mới. HICON CopyIcon/DestroyIcon bounded và title tooltip lazy/dwell ownership như trước; safe HWND/PID snapshot. Duplicate tiến trình báo đã chạy trước acquire guard/UI, không kích hoạt class HWND của tiến trình khác. FM duplicate cũng dùng thông báo thay vì tìm/focus một class HWND tùy ý. Không thay watchdog/restore.
-- **FM metadata:** Esc chỉ xóa lọc khi focus phù hợp, giữ native popup combo; capture một metadata snapshot trên LBN_SELCHANGE, revalidate local/kind/reparse, byte chính xác file, thời gian UTC đến giây, R/H theo bit thuộc tính, mất metadata hoặc thư mục size --. Không đọc file/scan folder để tính size thư mục, không IO mỗi paint. Snapshot không cam kết liên tục cập nhật nếu file thay đổi sau selection.
-- **Show in Explorer:** explicit button, chỉ file/folder thường và loại đang chọn xác minh lại. Resolves `explorer.exe` từ GetWindowsDirectoryW, kiểm executable local regular không reparse, CWD system Windows. Explorer có grammar riêng; đúng một fragment `/select,"<validated absolute path>"` được tạo sau lexical validation, truyền trực tiếp đúng system executable (không shell). Từ chối comma, percent, quote/control/bidi, root/trailing/repeated separators, UNC/device/ADS/reserved/dot và actual reparse/missing. Không fallback mở hoặc chạy file chặn; kể cả EXE/ZIP chỉ yêu cầu chọn. Rà độc lập nhận ra dạng hai argv có thể có khoảng trắng không xác nhận; sửa thành exact grammar cố định, có test Unicode/spaces. Thành công spawn chỉ là đã gửi yêu cầu; cần Windows thật để xác nhận Explorer thực sự highlight, đặc biệt EXE/ZIP không chạy. Không bảo đảm hành vi extension/preview riêng của Explorer hoặc race từ tiến trình thù địch cùng user.
-- **CI:** workflow `.github/workflows/ci.yml` bao gồm Linux default/all-features/FM parser-off tests, fmt và clippy; Windows hosted runner check default/all-feature và no-run test all-feature. Pin checkout exact SHA `11bd71901bbe5b1630ceea73d27597364c9af683` (đã kiểm public upstream ref v4.2.2), persist-credentials false, contents:read, push/pull_request, pinned Rust 1.101.0, locked Cargo dependencies, không secret/release/upload hoặc write permissions. Chỉ review nội dung và test cloud, chưa chạy hosted CI hoặc sửa repo từ xa. Hosted runner OS image có thể đổi.
-- **Giữ constraint:** không thay Winlogon shell, registry persistence, Scheduled Tasks, SYSTEM, Defender exclusions, PowerShell profile, driver, updater, background index hoặc telemetry/network riêng. Không có module daemon. FM riêng process; Favorites explicit readonly giữ giới hạn. Không suy ra RAM khi module tắt bằng kích cỡ file. Không cấp admin, không promise recovery nếu cả app/guard hoặc Explorer bị kill/treo. Native Windows smoke còn bắt buộc.
+- Dock nổi lấy kích thước theo mật độ, vị trí, cụm ứng dụng và cửa sổ, icon/HICON được copy và cache hữu hạn. Căn giữa trong vùng monitor/working area, ưu tiên Exit/Files và điều khiển, phân trang khi nhiều cửa sổ. Các nhãn dài dùng tooltip lazy trên hover; native Windows xử lý sự kiện, không thêm thread/timer nền. WM_DPICHANGED cập nhật font và hình học; topology thay đổi khi replacement thì đóng, không đuổi theo taskbar mới.
+- DWM dùng API documented: dark attr 20, rounded attr 33, Acrylic transient attr 38 trên build 22621+, backdrop Mica cho FM. Alpha redirection attr 39 chỉ khi build 26100+ và DWM hỗ trợ; phiên bản OS lấy bằng RtlGetVersion. Theme contrast/high contrast, glass=false, không hỗ trợ hoặc lỗi có thể chuyển GDI opaque. Khi không xác nhận được đã reset alpha an toàn, đóng và khôi phục thay vì ghi GDI không premultiply. Không kết hợp WS_EX_LAYERED với backdrop. DWM/thiết lập Windows quyết định material thực tế; không có lời hứa blur trong mọi trường hợp.
+- Renderer dock lazy dùng **hai DIB top-down 32-bit**, một black/white pass cho nội dung GDI để tái tạo coverage màu/chữ/icon, premultiply BGRA và source-over lên panel opacity/bo góc; ngoài biên alpha=0 và RGB=0. GdiFlush đồng bộ trước đọc pixel; BitBlt copy kết quả. Mỗi DIB ≤1.048.576 pixel, tổng vùng bit ≤8 MiB; dock 800×48 px tương ứng 307.200 B (300 KiB) của hai vùng bit, **không phải RAM process**. Không có framebuffer toàn desktop. Đường opaque không cấp phát cặp DIB alpha. Hủy chọn bitmap trước DeleteDC/DeleteObject, kiểm biên và kết quả GDI, khôi phục trạng thái trước thoát. Cần kiểm halo chữ, alpha trái/phải, composition toggle trên Windows.
+- --try chỉ đọc work area/tray để giữ khoảng trống, không đổi taskbar. --replace-bar giữ watchdog độc lập được xác nhận trước hide, thêm HWND reservation riêng không hiển thị để AppBar đặt dải toàn cạnh và dock nổi ở cạnh đó. Drop AppBar/reservation trước guard finish; fallback lỗi có báo chứ không giả success. Không ghi work area vĩnh viễn. Topology/identity/timeout bảo thủ; không đảm bảo khôi phục nếu cả shell+guard bị kill hoặc Explorer treo; --restore và thủ tục khẩn cấp trong README. Reservation HWND ẩn và hành vi Explorer phải được thử Windows thật.
+- FM là process riêng, native report ListView ba cột, FullRowSelect, double-buffer, manifest Common Controls v6 nhúng PE đã kiểm; dùng Segoe UI Variable Text nếu có, fallback Segoe UI/system, palette control/toolbar/read-only status; chọn dark/light và Mica/fallback. WM_DRAWITEM/header SaveDC/RestoreDC; danh sách/caption point to bounded owned UTF-16 trong synchronous API; kiểm epoch/index để không mở mục stale sau refresh. Path vẫn guard local/không UNC/device/ADS/reparse, favorites explicit read-only bounded, Esc/Back/Forward/sort/status/open parent/copy path/Show in Explorer được giữ. Một số vùng native có thể theo OS theme; không dùng dark hook undocumented. Mica không ép body phải trong suốt.
+- Status vẫn feature opt-in, lazy runtime off, sample chậm qua timer hiện có, dữ liệu RAM physical available/total không phải RAM process. Không có daemon, mạng, telemetry, updater. Không sửa Winlogon, registry persistence, Scheduled Task, SYSTEM, Defender, PowerShell profile, driver hoặc yêu cầu admin. 
+- Review độc lập soát ownership HANDLE/HICON/GDI, opaque fallback, cửa sổ guard, kích thước và hitbox DPI, list map/fail-closed, manifest và binary. Source sửa trước final build: restore borrowed DC, guard alpha rollback, sai hitbox ở cửa sổ bo góc, kiểm ListView reset/count, DIB ownership và FillRect status. Portable tests/lint/cross-link chạy lại sau sửa. Không xác nhận hành vi Win32 runtime.
+- CI source chỉ quyền contents:read, checkout pin SHA `11bd71901bbe5b1630ceea73d27597364c9af683`, persist-credentials false, pinned Rust, --locked, Linux fmt/test/clippy và Windows check/test --no-run. Không thay đổi repo từ xa, không secrets/release/upload; hosted CI chưa chạy.
 
-## Mốc do người dùng cung cấp cho phiên bản trước (v0.4.0)
+API chính thức: [DWMWINDOWATTRIBUTE](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute), [DWM_SYSTEMBACKDROP_TYPE](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type). Áp dụng backdrop từ build 22621, redirection alpha build 26100; alpha bitmap bắt buộc premultiplied.
 
-Windows 11 Home Single Language build 26300, máy RAM 16 GB. Người dùng báo bar --try mặc định Private Working Set 1,11 MB, Private Bytes 1,58 MB, WS 9,53 MB, 114 handles/4 threads, quan sát 8 giây ổn định và WM_CLOSE sạch. Compact + quick_launch + pin Notepad 1,14/1,66 MB, 114 handles. FM thường 1,30/1,91 MB, WS 13,16 MB, 144 handles; FM Favorites 1,27/1,87 MB, 138 handles. CLI wrong position/clock/foo đúng hint, restore exit 0, không treo. Đây chỉ là mốc ngắn do người dùng báo cho v0.4, không phải đo v0.5 hay chứng minh không có leak. Chạy lại `tools/measure-ram.ps1`, riêng status off/on, idle ≥60s, hover, lặp click/Show in Explorer, theo dõi USER/GDI objects và đo hồi phục thật.
+## Việc còn chờ đo
 
-verification/ chứa log thật của lượt v0.5 (prefix workspace riêng thay placeholder). SHA256SUMS bao phủ mọi file phát hành trừ chính manifest. Hash ZIP ngoài gửi riêng.
+Đây là bản thay đổi giao diện lớn, chưa thể khẳng định RAM 1–2 MB hoặc hiệu ứng glass thực tế. Bắt đầu --try trên Windows, thử bottom/floating/icons, top/full/labels, contrast, glass=false, bật/tắt Transparency Effects, DPI 100/125/150/200%, nhiều cửa sổ và hai màn hình; kiểm nhãn/lệnh Files/Exit, kiểm cả marker/tooltip/icon. Đo private working set, private bytes, USER/GDI objects/handles và quan sát ≥60 giây; lặp lại nhiều pha resize, mở/đóng cửa sổ, FM theme. Chỉ khi --try tốt mới thử --replace-bar có đường --restore sẵn; kiểm exit, Ctrl+C, hard-kill shell riêng và topology, tuyệt đối không kill cả watchdog. 
+
+SHA256SUMS bao phủ mọi file phát hành trừ chính manifest; hash ZIP ngoài gửi riêng. verification/ là log thực tế của lượt này, đã rút gọn prefix đường dẫn môi trường.

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.5.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.6.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -188,6 +188,17 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     .ok_or("no parent directory")?
                     .join("lite-fm.exe");
                 let mut cmd = Command::new(exe);
+                cmd.arg("--theme")
+                    .arg(if cfg.theme == shell_core::Theme::Light {
+                        "light"
+                    } else {
+                        "dark"
+                    });
+                cmd.arg(if cfg.glass && cfg.theme != shell_core::Theme::Contrast {
+                    "--glass"
+                } else {
+                    "--no-glass"
+                });
                 if let Some(p) = path {
                     cmd.arg(p);
                 }
@@ -234,6 +245,9 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     cfg.density,
                     cfg.quick_launch,
                     cfg.status,
+                    cfg.glass && cfg.theme != shell_core::Theme::Contrast,
+                    cfg.layout,
+                    cfg.window_style,
                 )?;
                 Ok(())
             }

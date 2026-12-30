@@ -1,16 +1,43 @@
-    Checking windows-sys v0.59.0
-    Checking shell-core v0.5.0 (<project>/crates/shell-core)
-    Checking shell-platform v0.5.0 (<project>/crates/shell-platform)
-    Checking shell-app v0.5.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.11s
-    Checking windows-sys v0.59.0
-    Checking shell-platform v0.5.0 (<project>/crates/shell-platform)
-    Checking shell-bar v0.5.0 (<project>/crates/shell-bar)
-    Checking shell-app v0.5.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.66s
-    Checking shell-app v0.5.0 (<project>/crates/shell-app)
+CHECK shell-app x86_64-unknown-linux-gnu features=[]
+    Checking equivalent v1.0.3
+    Checking hashbrown v0.17.2
+    Checking winnow v0.7.15
+   Compiling serde_core v1.0.230
+   Compiling serde v1.0.230
+    Checking indexmap v2.15.0
+    Checking serde_spanned v0.6.9
+    Checking toml_datetime v0.6.11
+    Checking toml_edit v0.22.27
+    Checking toml v0.8.23
+    Checking shell-core v0.6.0 (<project>/crates/shell-core)
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.10s
+CHECK shell-app x86_64-pc-windows-gnu features=[]
+    Checking shell-platform v0.6.0 (<project>/crates/shell-platform)
+    Checking shell-core v0.6.0 (<project>/crates/shell-core)
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s
+CHECK shell-app x86_64-unknown-linux-gnu features=[bar]
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
-    Checking shell-platform v0.5.0 (<project>/crates/shell-platform)
-    Checking shell-bar v0.5.0 (<project>/crates/shell-bar)
-    Checking shell-app v0.5.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.41s
+CHECK shell-app x86_64-pc-windows-gnu features=[bar]
+    Checking windows-sys v0.59.0
+    Checking shell-platform v0.6.0 (<project>/crates/shell-platform)
+    Checking shell-bar v0.6.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.77s
+CHECK shell-app x86_64-unknown-linux-gnu features=[fm]
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+CHECK shell-app x86_64-pc-windows-gnu features=[fm]
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+CHECK shell-app x86_64-unknown-linux-gnu features=[status]
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+CHECK shell-app x86_64-pc-windows-gnu features=[status]
+    Checking windows-sys v0.59.0
+    Checking shell-platform v0.6.0 (<project>/crates/shell-platform)
+    Checking shell-bar v0.6.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.82s

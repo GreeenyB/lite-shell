@@ -61,9 +61,9 @@ mod layout {
     }
     pub fn bar_height(d: Density) -> i32 {
         match d {
-            Density::Compact => 26,
-            Density::Normal => 32,
-            Density::Tall => 40,
+            Density::Compact => 40,
+            Density::Normal => 48,
+            Density::Tall => 58,
         }
     }
     pub fn font_height(d: Density) -> i32 {
@@ -118,7 +118,8 @@ mod layout {
             width, dpi, files, pins, windows, page, clock, density, launcher, false,
         )
     }
-    #[allow(clippy::too_many_arguments)] // pure geometry inputs are deliberately explicit
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)] // legacy pure geometry regression tests
     pub fn place_with_status(
         width: i32,
         dpi: u32,
@@ -255,6 +256,8 @@ fn stable_windows(
     fresh.sort_by_key(|w| rank.get(&(w.id, w.pid)).copied().unwrap_or(usize::MAX));
     fresh
 }
+#[cfg(any(windows, test))]
+mod dock;
 #[cfg(windows)]
 mod native;
 #[cfg(all(feature = "status", any(windows, test)))]
@@ -307,7 +310,7 @@ mod tests {
                 bar_height(Density::Normal),
                 bar_height(Density::Tall)
             ],
-            [26, 32, 40]
+            [40, 48, 58]
         );
         assert_eq!(
             [

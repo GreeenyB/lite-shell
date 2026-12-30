@@ -1,29 +1,33 @@
-   Compiling shell-fm v0.5.0 (<project>/crates/shell-fm)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
-     Running unittests src/lib.rs (target/debug/build/shell-fm/0da6e3435dabdfda/out/shell_fm-0da6e3435dabdfda)
+$ cargo test --locked --offline -p shell-fm --no-default-features --features fm
+   Compiling shell-fm v0.6.0 (<project>/crates/shell-fm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running unittests src/lib.rs (target/debug/build/shell-fm/e9d70ee021336306/out/shell_fm-e9d70ee021336306)
 
-running 17 tests
+running 20 tests
+test model::tests::direction_label_is_contextual ... ok
 test model::tests::concise_sizes ... ok
+test model::tests::docs_not_programs ... ok
+test model::tests::escape_filter_and_popup_ownership ... ok
 test model::tests::dates_utc ... ok
 test model::tests::cli_favorites_explicit ... ok
-test model::tests::direction_label_is_contextual ... ok
-test model::tests::escape_filter_and_popup_ownership ... ok
 test model::tests::explorer_selection_exact_fragment ... ok
-test model::tests::docs_not_programs ... ok
+test model::tests::explorer_selection_rejects_ambiguity ... ok
+test model::tests::fm_theme_flags_and_defaults ... ok
 test model::tests::neutralize_bidi ... ok
 test model::tests::history_back_forward_branch_cap ... ok
+test model::tests::palette_solid_text_contrast ... ok
 test model::tests::pins_capacity_and_remove ... ok
-test model::tests::selected_exact_metadata_and_unknowns ... ok
 test model::tests::reject_device_names ... ok
-test model::tests::saved_session_mapping ... ok
 test model::tests::search_literal ... ok
-test model::tests::explorer_selection_rejects_ambiguity ... ok
+test model::tests::selected_exact_metadata_and_unknowns ... ok
 test model::tests::shortcuts_by_focus_and_modifiers ... ok
 test model::tests::size_and_time_sort_stable_groups ... ok
+test model::tests::report_cells_and_column_sort ... ok
+test model::tests::saved_session_mapping ... ok
 
-test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/1f1dea5fbd48e342/out/lite_fm-1f1dea5fbd48e342)
+     Running unittests src/main.rs (target/debug/build/shell-fm/9bebf29b78d8cf98/out/lite_fm-9bebf29b78d8cf98)
 
 running 0 tests
 

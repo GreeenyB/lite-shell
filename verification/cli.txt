@@ -1,5 +1,5 @@
-lite-shell 0.5.0
-lite-shell 0.5.0
+lite-shell 0.6.0
+lite-shell 0.6.0
   --try                overlay; native taskbar stays visible (default)
   --replace-bar        temporarily hide Explorer taskbars; independent recovery guard
   --restore            ask the running session to restore Explorer
@@ -11,26 +11,52 @@ lite-shell 0.5.0
 Exit using the bar's Exit button or Ctrl+C in its console.
 Config OK (syntax and schema; no GUI or application launch)
 Config OK (syntax and schema; no GUI or application launch)
-Config OK (syntax and schema; no GUI or application launch)
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | position = 'test'
+1 | position = "top"
   | ^^^^^^^^
-unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: use top-level edge = "top" or "bottom" (not position). See --print-default-config.
+Invalid config rejected: exit 1
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | clock = 'test'
+1 | clock = "hm"
   | ^^^^^
-unknown field `clock`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+unknown field `clock`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: use top-level clock_format = "hm", "hms", "ymd-hm" or "dmy-hm" (not clock). See --print-default-config.
+Invalid config rejected: exit 1
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | unknown_key = 'test'
+1 | unknown_key = "xx"
   | ^^^^^^^^^^^
-unknown field `unknown_key`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+unknown field `unknown_key`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: check the key spelling and section; use --print-default-config for valid settings.
+Invalid config rejected: exit 1
+lite-shell: Invalid config: TOML parse error at line 1, column 10
+  |
+1 | layout = "left"
+  |          ^^^^^^
+unknown variant `left`, expected `floating` or `full`
+
+Invalid config rejected: exit 1
+lite-shell: Invalid config: TOML parse error at line 1, column 16
+  |
+1 | window_style = "wrong"
+  |                ^^^^^^^
+unknown variant `wrong`, expected one of `icons`, `compact`, `labels`
+
+Invalid config rejected: exit 1
+lite-shell: Invalid config: TOML parse error at line 1, column 9
+  |
+1 | glass = "yes"
+  |         ^^^^^
+invalid type: string "yes", expected a boolean
+
+Invalid config rejected: exit 1
+Config OK (syntax and schema; no GUI or application launch)
 lite-shell: Choose only one operating mode
+lite-shell: Unknown option "--bogus"; try --help
+CLI smoke PASS; no UI or Windows action executed.

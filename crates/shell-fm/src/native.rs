@@ -1,6 +1,8 @@
 //! The main window owns all its child controls. WndProc posts only scalar
 //! notifications; Rust state stays on the message-loop stack, not in HWND.
 use super::model::*;
+#[path = "visual.rs"]
+mod visual;
 use std::{
     env,
     ffi::OsStr,
@@ -24,10 +26,7 @@ use windows_sys::Win32::{
         SystemInformation::GetWindowsDirectoryW, Threading::CreateMutexW,
     },
     UI::{
-        Controls::{GetComboBoxInfo, COMBOBOXINFO},
-        HiDpi::*,
-        Input::KeyboardAndMouse::*,
-        Shell::ShellExecuteW,
+        Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::ShellExecuteW,
         WindowsAndMessaging::*,
     },
 };
@@ -329,8 +328,128 @@ fn copy_text(owner: HWND, text: &OsStr) -> io::Result<()> {
     }
     Ok(())
 }
+
+thread_local! {static LIST_EPOCH:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+const LIST_SELECTION: u32 = WM_APP + 19;
+const LIST_ACTIVATE: u32 = WM_APP + 20;
+const LIST_COLUMN: u32 = WM_APP + 21;
+fn list_epoch() -> usize {
+    LIST_EPOCH.with(std::cell::Cell::get)
+}
+fn bump_list_epoch() {
+    LIST_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
+}
+unsafe fn list_notify(root: HWND, lp: LPARAM) -> Option<LRESULT> {
+    if lp == 0 {
+        return None;
+    }
+    // WM_NOTIFY is synchronous. Only scalar copies are posted; no borrowed
+    // notification or mutable UI state crosses a Win32 callback.
+    let hdr = unsafe { &*(lp as *const NMHDR) };
+    if hdr.idFrom != LIST
+        || unsafe { GetParent(hdr.hwndFrom) } != root
+        || unsafe { GetDlgCtrlID(hdr.hwndFrom) } != LIST as i32
+    {
+        return None;
+    }
+    let epoch = list_epoch();
+    unsafe {
+        match hdr.code {
+            LVN_ITEMCHANGED => {
+                let n = &*(lp as *const NMLISTVIEW);
+                if n.uChanged & LVIF_STATE != 0 && (n.uNewState ^ n.uOldState) & LVIS_SELECTED != 0
+                {
+                    PostMessageW(root, LIST_SELECTION, epoch, 0);
+                }
+                Some(0)
+            }
+            NM_DBLCLK => {
+                let n = &*(lp as *const NMITEMACTIVATE);
+                if n.iItem >= 0 {
+                    PostMessageW(root, LIST_ACTIVATE, n.iItem as usize, epoch as isize);
+                }
+                Some(0)
+            }
+            LVN_COLUMNCLICK => {
+                let n = &*(lp as *const NMLISTVIEW);
+                if (0..3).contains(&n.iSubItem) {
+                    PostMessageW(root, LIST_COLUMN, n.iSubItem as usize, epoch as isize);
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+}
+fn init_report(list: HWND) -> io::Result<HWND> {
+    let styles = LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT;
+    unsafe {
+        SendMessageW(
+            list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            styles as usize,
+            styles as isize,
+        );
+        SendMessageW(list, LVM_SETUNICODEFORMAT, 1, 0);
+    }
+    for (i, title) in ["Name", "Size", "Modified UTC"].into_iter().enumerate() {
+        let mut text = w(title);
+        let col = LVCOLUMNW {
+            mask: LVCF_FMT | LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM,
+            fmt: if i == 1 { LVCFMT_RIGHT } else { LVCFMT_LEFT },
+            cx: if i == 0 { 300 } else { 120 },
+            pszText: text.as_mut_ptr(),
+            iSubItem: i as i32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        if unsafe { SendMessageW(list, LVM_INSERTCOLUMNW, i, &col as *const _ as isize) } < 0 {
+            return Err(err("Cannot create report column."));
+        }
+    }
+    visual::attach_list(list)
+}
+fn append_report_row(list: HWND, row: usize, cells: [String; 3]) -> bool {
+    for (col, cell) in cells.into_iter().enumerate() {
+        let mut b = w(&cell);
+        let item = LVITEMW {
+            mask: LVIF_TEXT,
+            iItem: row as i32,
+            iSubItem: col as i32,
+            pszText: b.as_mut_ptr(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        if col == 0 {
+            let actual =
+                unsafe { SendMessageW(list, LVM_INSERTITEMW, 0, &item as *const _ as isize) };
+            if actual != row as isize {
+                if actual >= 0 {
+                    unsafe {
+                        SendMessageW(list, LVM_DELETEITEM, actual as usize, 0);
+                    }
+                }
+                return false;
+            }
+        } else if unsafe { SendMessageW(list, LVM_SETITEMTEXTW, row, &item as *const _ as isize) }
+            == 0
+        {
+            unsafe {
+                SendMessageW(list, LVM_DELETEITEM, row, 0);
+            }
+            return false;
+        }
+    }
+    true
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // No heap state or fallible Rust code inside this OS callback.
+    if let Some(result) = unsafe { visual::message(h, m, wp, lp) } {
+        return result;
+    }
+    if m == WM_NOTIFY {
+        if let Some(result) = unsafe { list_notify(h, lp) } {
+            return result;
+        }
+    }
+    // No mutable UI state enters the synchronous OS callback.
     unsafe {
         match m {
             WM_SIZE => {
@@ -393,7 +512,14 @@ fn child(
             ex,
             w(cls).as_ptr(),
             w(name).as_ptr(),
-            WS_CHILD | WS_VISIBLE | style,
+            WS_CHILD
+                | WS_VISIBLE
+                | style
+                | if cls == "BUTTON" {
+                    BS_OWNERDRAW as u32
+                } else {
+                    0
+                },
             0,
             0,
             20,
@@ -407,6 +533,7 @@ fn child(
     if obj.is_null() {
         return Err(io::Error::last_os_error());
     }
+    visual::untheme(obj);
     unsafe {
         SendMessageW(
             obj,
@@ -416,6 +543,67 @@ fn child(
         );
     }
     Ok(obj)
+}
+
+fn make_font(root: HWND, dpi: u32) -> HFONT {
+    fn create(face: &str, dpi: u32) -> HFONT {
+        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+        lf.lfHeight = -(((10 * dpi + 36) / 72) as i32);
+        lf.lfWeight = 400;
+        lf.lfCharSet = DEFAULT_CHARSET;
+        lf.lfQuality = CLEARTYPE_QUALITY;
+        for (dst, ch) in lf.lfFaceName.iter_mut().zip(face.encode_utf16().take(31)) {
+            *dst = ch;
+        }
+        unsafe { CreateFontIndirectW(&lf) }
+    }
+    let candidate = create("Segoe UI Variable Text", dpi);
+    if !candidate.is_null() {
+        let dc = unsafe { GetDC(root) };
+        if !dc.is_null() {
+            let old = unsafe { SelectObject(dc, candidate) };
+            let mut name = [0u16; 64];
+            let n = unsafe { GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr()) };
+            if !old.is_null() && old as isize != -1 {
+                unsafe {
+                    SelectObject(dc, old);
+                }
+            }
+            unsafe {
+                ReleaseDC(root, dc);
+            }
+            let len = name.iter().position(|n| *n == 0).unwrap_or(name.len());
+            if n > 0
+                && String::from_utf16_lossy(&name[..len])
+                    .to_ascii_lowercase()
+                    .starts_with("segoe ui variable")
+            {
+                return candidate;
+            }
+        }
+        unsafe {
+            DeleteObject(candidate);
+        }
+    }
+    let fallback = create("Segoe UI", dpi);
+    if !fallback.is_null() {
+        return fallback;
+    }
+    let mut n: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+    n.cbSize = std::mem::size_of_val(&n) as u32;
+    if unsafe {
+        SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS,
+            n.cbSize,
+            (&raw mut n).cast(),
+            0,
+            dpi,
+        )
+    } == 0
+    {
+        return null_mut();
+    }
+    unsafe { CreateFontIndirectW(&n.lfMessageFont) }
 }
 struct Ui {
     root: HWND,
@@ -443,7 +631,7 @@ struct Ui {
     go: HWND,
     sortbox: HWND,
     direction: HWND,
-    heading: HWND,
+    header: HWND,
     drives: Vec<PathBuf>,
     history: History,
     sort: Sort,
@@ -468,13 +656,16 @@ impl Drop for Ui {
                         SendMessageW(h, WM_SETFONT, stock, 0);
                     }
                 }
+                if IsWindow(self.header) != 0 {
+                    SendMessageW(self.header, WM_SETFONT, stock, 0);
+                }
                 DeleteObject(self.font);
             }
         }
     }
 }
 impl Ui {
-    fn controls(&self) -> [HWND; 22] {
+    fn controls(&self) -> [HWND; 21] {
         [
             self.back,
             self.forward,
@@ -495,7 +686,6 @@ impl Ui {
             self.sortbox,
             self.direction,
             self.search,
-            self.heading,
             self.list,
             self.status,
         ]
@@ -504,25 +694,19 @@ impl Ui {
         if self.font_dpi == dpi {
             return;
         }
+        let font = make_font(self.root, dpi);
+        if font.is_null() {
+            return;
+        }
         unsafe {
-            let mut n: NONCLIENTMETRICSW = std::mem::zeroed();
-            n.cbSize = std::mem::size_of_val(&n) as u32;
-            if SystemParametersInfoForDpi(
-                SPI_GETNONCLIENTMETRICS,
-                n.cbSize,
-                (&raw mut n).cast(),
-                0,
-                dpi,
-            ) == 0
-            {
-                return;
-            }
-            let font = CreateFontIndirectW(&n.lfMessageFont);
-            if font.is_null() {
-                return;
-            }
             for h in self.controls() {
                 SendMessageW(h, WM_SETFONT, font as usize, 1);
+            }
+            SendMessageW(self.header, WM_SETFONT, font as usize, 1);
+            for combo in [self.drive, self.sortbox, self.pinbox] {
+                let height = (22 * dpi / 96) as isize;
+                SendMessageW(combo, CB_SETITEMHEIGHT, usize::MAX, height);
+                SendMessageW(combo, CB_SETITEMHEIGHT, 0, height);
             }
             if !self.font.is_null() {
                 DeleteObject(self.font);
@@ -590,13 +774,12 @@ impl Ui {
                 0,
             );
             let extra = if wide_toolbar { 0 } else { 34 };
-            put(self.heading, u(12), u(111 + extra), width - u(24), u(19));
             put(
                 self.list,
                 u(8),
-                u(130 + extra),
+                u(109 + extra),
                 width - u(16),
-                height - u(186 + extra),
+                height - u(165 + extra),
             );
             put(self.status, u(10), height - u(51), width - u(20), u(23));
             put(
@@ -606,15 +789,15 @@ impl Ui {
                 width - u(20),
                 u(22),
             );
-            // Tab stops are in dialog units; leave room for a 16-char UTC date.
-            let stops = [72i32, 180i32];
-            SendMessageW(
-                self.list,
-                LB_SETTABSTOPS,
-                stops.len(),
-                stops.as_ptr() as isize,
-            );
-            SendMessageW(self.list, LB_SETHORIZONTALEXTENT, u(2200) as usize, 0);
+            let total = (width - u(38)).max(u(400));
+            let size = u(96);
+            let modified = u(150);
+            for (col, cx) in [((total - size - modified).max(u(140))), size, modified]
+                .into_iter()
+                .enumerate()
+            {
+                SendMessageW(self.list, LVM_SETCOLUMNWIDTH, col, cx as isize);
+            }
         }
     }
     fn message(&self, s: &str) {
@@ -768,10 +951,21 @@ impl Ui {
         Ok(())
     }
 
-    fn selected_index(&self) -> Option<usize> {
-        let idx = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
+    fn selected_row(&self) -> Option<usize> {
+        let idx = unsafe {
+            SendMessageW(
+                self.list,
+                LVM_GETNEXTITEM,
+                usize::MAX,
+                LVNI_SELECTED as isize,
+            )
+        };
         usize::try_from(idx)
             .ok()
+            .filter(|i| *i < self.visible.len())
+    }
+    fn selected_index(&self) -> Option<usize> {
+        self.selected_row()
             .and_then(|i| self.visible.get(i))
             .copied()
             .filter(|i| *i < self.entries.len())
@@ -872,33 +1066,38 @@ impl Ui {
     }
     fn refresh(&mut self) {
         let q = read_text(self.search, 256).unwrap_or_default();
-        let q = q.to_string_lossy();
-        let filtered = matches(&self.entries, &q);
+        let filtered = matches(&self.entries, &q.to_string_lossy());
+        bump_list_epoch();
         self.selected_details = None;
         self.visible.clear();
         let mut allocation_error = false;
-        // Controls copy each string. Reset selection on changes: never let an
-        // old row number silently point at a different file after sort/filter.
         unsafe {
             SendMessageW(self.list, WM_SETREDRAW, 0, 0);
-            SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
+            SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
+            if SendMessageW(self.list, LVM_GETITEMCOUNT, 0, 0) != 0 {
+                allocation_error = true;
+            }
+        }
+        if !allocation_error {
             for i in filtered {
-                let e = &self.entries[i];
-                let tag = match e.kind {
-                    Kind::Dir => "[DIR] ",
-                    Kind::File => "",
-                    Kind::Blocked => "[skip] ",
-                };
-                let size = e.size.map(size_text).unwrap_or_else(|| "--".into());
-                let date = modified_text(e.modified);
-                let row = w(&format!("{size}	{date}	{tag}{}", label(&e.name)));
-                if SendMessageW(self.list, LB_ADDSTRING, 0, row.as_ptr() as isize) < 0 {
+                let row = self.visible.len();
+                if !append_report_row(self.list, row, view_cells(&self.entries[i])) {
                     allocation_error = true;
                     break;
                 }
                 self.visible.push(i);
             }
-            SendMessageW(self.list, LB_SETCURSEL, usize::MAX, 0);
+        }
+        unsafe {
+            if SendMessageW(self.list, LVM_GETITEMCOUNT, 0, 0) != self.visible.len() as isize {
+                allocation_error = true;
+            }
+            if allocation_error {
+                // The native control may still contain old/partial rows. An
+                // empty mapping fails closed even if deletion also fails.
+                self.visible.clear();
+                SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
+            }
             SendMessageW(self.list, WM_SETREDRAW, 1, 0);
             InvalidateRect(self.list, null(), 1);
         }
@@ -963,6 +1162,7 @@ impl Ui {
     }
     fn resort(&mut self) {
         order(&mut self.entries, self.sort);
+        visual::set_sort(self.sort);
         unsafe {
             SetWindowTextW(self.direction, w(direction_text(self.sort)).as_ptr());
         }
@@ -1259,16 +1459,16 @@ impl Ui {
                 self.refresh();
                 Ok(())
             }
-            LIST if h == self.list && n == LBN_DBLCLK as usize => self.activate(),
-            LIST if h == self.list && n == LBN_SELCHANGE as usize => {
-                self.capture_selected_details();
-                Ok(())
-            }
             _ => Ok(()),
         }
     }
 }
-pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()> {
+pub fn run(
+    start: Option<PathBuf>,
+    favorites: Option<PathBuf>,
+    theme: FmTheme,
+    glass: bool,
+) -> io::Result<()> {
     let class = w(CLASS);
     let mname = w("Local\\LiteShell.Files.v01.Instance");
     // Keep the handle alive for the whole UI lifetime, even when other clients exit.
@@ -1321,12 +1521,20 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
     if instance.is_null() {
         return Err(io::Error::last_os_error());
     }
+    let classes = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_LISTVIEW_CLASSES,
+    };
+    if unsafe { InitCommonControlsEx(&classes) } == 0 {
+        return Err(err("Cannot initialize native ListView controls."));
+    }
+    let _skin = visual::SkinGuard::install(theme)?;
     let wc = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-        hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
+        hbrBackground: null_mut(),
         lpszClassName: class.as_ptr(),
         ..unsafe { std::mem::zeroed() }
     };
@@ -1354,6 +1562,22 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
         return Err(io::Error::last_os_error());
     }
     let _window = Window(root);
+    let _glass = shell_platform::configure_glass(
+        root as isize,
+        glass,
+        theme == FmTheme::Dark,
+        shell_platform::GlassKind::Files,
+    );
+    let list = child(
+        root,
+        "SysListView32",
+        "",
+        LIST,
+        WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        0,
+        instance,
+    )?;
+    let header = init_report(list)?;
     let mut ui = Ui {
         root,
         back: child(root, "BUTTON", "Back", BACK, WS_TABSTOP, 0, instance)?,
@@ -1363,7 +1587,11 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             "COMBOBOX",
             "",
             DRIVE,
-            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+            WS_TABSTOP
+                | WS_VSCROLL
+                | CBS_DROPDOWNLIST as u32
+                | CBS_OWNERDRAWFIXED as u32
+                | CBS_HASSTRINGS as u32,
             0,
             instance,
         )?,
@@ -1373,7 +1601,10 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             "COMBOBOX",
             "",
             SORT,
-            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+            WS_TABSTOP
+                | CBS_DROPDOWNLIST as u32
+                | CBS_OWNERDRAWFIXED as u32
+                | CBS_HASSTRINGS as u32,
             0,
             instance,
         )?,
@@ -1386,15 +1617,7 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             0,
             instance,
         )?,
-        heading: child(
-            root,
-            "STATIC",
-            "Size   /   Modified (UTC)   /   Name",
-            114,
-            0x80,
-            0,
-            instance,
-        )?,
+        header,
         drives: Vec::new(),
         history: History::default(),
         sort: Sort::default(),
@@ -1426,7 +1649,11 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             "COMBOBOX",
             "",
             PINS,
-            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+            WS_TABSTOP
+                | WS_VSCROLL
+                | CBS_DROPDOWNLIST as u32
+                | CBS_OWNERDRAWFIXED as u32
+                | CBS_HASSTRINGS as u32,
             0,
             instance,
         )?,
@@ -1463,20 +1690,7 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             WS_EX_CLIENTEDGE,
             instance,
         )?,
-        list: child(
-            root,
-            "LISTBOX",
-            "",
-            LIST,
-            WS_TABSTOP
-                | WS_VSCROLL
-                | WS_HSCROLL
-                | LBS_NOTIFY as u32
-                | LBS_NOINTEGRALHEIGHT as u32
-                | LBS_USETABSTOPS as u32,
-            WS_EX_CLIENTEDGE,
-            instance,
-        )?,
+        list,
         path: child(
             root,
             "EDIT",
@@ -1536,6 +1750,37 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
         if m.hwnd == root && m.message == CMD {
             if let Err(e) = ui.command(m.wParam, m.lParam) {
                 ui.message(&e.to_string());
+            }
+            continue;
+        }
+        if m.hwnd == root && m.message == LIST_SELECTION {
+            if m.wParam == list_epoch() {
+                ui.capture_selected_details();
+            }
+            continue;
+        }
+        if m.hwnd == root && m.message == LIST_ACTIVATE {
+            if m.lParam as usize == list_epoch() && ui.selected_row() == Some(m.wParam) {
+                if let Err(e) = ui.activate() {
+                    ui.message(&e.to_string());
+                }
+            }
+            continue;
+        }
+        if m.hwnd == root && m.message == LIST_COLUMN {
+            if m.lParam as usize == list_epoch() {
+                if let Some(sort) = sort_from_column(ui.sort, m.wParam as i32) {
+                    ui.sort = sort;
+                    let col = match ui.sort.key {
+                        SortKey::Name => 0,
+                        SortKey::Size => 1,
+                        SortKey::Modified => 2,
+                    };
+                    unsafe {
+                        SendMessageW(ui.sortbox, CB_SETCURSEL, col, 0);
+                    }
+                    ui.resort();
+                }
             }
             continue;
         }

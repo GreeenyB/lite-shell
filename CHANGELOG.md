@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Default dock now bottom-centered, floating, icon-oriented, with strict glass/layout/window_style settings and full/top/label fallback.
+- Native DWM glass capability check, bounded premultiplied renderer and opaque fallback; independent replacement reservation geometry.
+- FM native report ListView, dark/light palette, main-window Mica request, updated controls and typography.
+- Preserve status, existing shortcuts/file safety and temporary guard-based replacement.
+- Linux logic tests and Windows cross-build; no Windows visual or RAM claim for this version.
+
 ## 0.5.0
 
 - Optional status compile feature + runtime config, off by default; native source/battery and whole-system memory sample using existing health tick.

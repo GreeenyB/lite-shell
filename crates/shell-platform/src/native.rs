@@ -817,6 +817,7 @@ pub struct AppBar {
     bottom: bool,
     registered: bool,
     last: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
+    reserved: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
 }
 impl AppBar {
     fn data(&self) -> APPBARDATA {
@@ -850,6 +851,7 @@ impl AppBar {
             bottom,
             registered: false,
             last: std::cell::Cell::new(None),
+            reserved: std::cell::Cell::new(None),
         };
         let mut d = a.data();
         if unsafe { SHAppBarMessage(ABM_NEW, &mut d) } == 0 {
@@ -858,6 +860,12 @@ impl AppBar {
         a.registered = true;
         a.reposition()?;
         Ok(a)
+    }
+    /// Actual rectangle returned by Explorer on ABM_SETPOS. The caller can
+    /// register a hidden reservation HWND and independently position its
+    /// visible floating dock inside these bounds. No work-area SPI writes.
+    pub fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        self.reserved.get()
     }
     pub fn reposition(&self) -> io::Result<()> {
         let mut d = self.data();
@@ -897,10 +905,31 @@ impl AppBar {
             self.last.set(Some(desired)); // Suppress recursive ABN_POSCHANGED.
             if unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) } == 0 {
                 self.last.set(None);
+                self.reserved.set(None);
                 return Err(problem("Explorer failed to reserve appbar area"));
             }
+            let r = d.rc;
+            if r.left < 0
+                || r.right > width
+                || r.left >= r.right
+                || r.top < 0
+                || r.bottom > screen_height
+                || r.top >= r.bottom
+            {
+                self.reserved.set(None);
+                return Err(problem("Explorer returned invalid reservation bounds"));
+            }
+            self.reserved.set(Some((r.left, r.top, r.right, r.bottom)));
         }
-        let r = d.rc;
+        let (left, top, right, bottom) = self
+            .bounds()
+            .ok_or_else(|| problem("missing reservation bounds"))?;
+        let r = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
         let mut at: RECT = unsafe { zeroed() };
         if unsafe { GetWindowRect(self.hw, &mut at) } != 0
             && (at.left, at.top, at.right, at.bottom) == (r.left, r.top, r.right, r.bottom)

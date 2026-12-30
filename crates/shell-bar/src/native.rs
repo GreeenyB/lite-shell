@@ -1,16 +1,17 @@
 //! Native GDI bar. Model updates occur only in the main pump. WndProc reads a
 //! frame snapshot and queues immutable, bounded click identities (never pointers).
 use super::{
-    layout::{
-        bar_height, font_height, format_clock, menu, place_with_status, Item, LaunchSlot, Slots,
-    },
+    dock::{self, Content},
+    layout::{font_height, format_clock, menu, Item, LaunchSlot, Slots},
     stable_windows, BarModule,
 };
 use shell_core::{
-    Action, ClockFormat, Context, Density, Edge, Event, Module, PinnedApp, Theme, WindowInfo,
+    Action, ClockFormat, Context, Density, DockLayout, Edge, Event, Module, PinnedApp, Theme,
+    WindowInfo, WindowStyle,
 };
 use shell_platform::{
-    AppBar, Instance, Replacement, WindowAction, WindowEvents, WINDOWS_CHANGED as CHANGE,
+    configure_glass, AppBar, GlassKind, GlassMode, Instance, Replacement, WindowAction,
+    WindowEvents, WINDOWS_CHANGED as CHANGE,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -45,6 +46,9 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "renderer.rs"]
+mod renderer;
+
 const CLICK: u32 = WM_APP + 52;
 const REPOSITION: u32 = WM_APP + 53;
 const CALLBACK: u32 = WM_APP + 54;
@@ -52,6 +56,7 @@ const STOP: u32 = WM_APP + 55;
 const TIP_REFRESH: u32 = WM_APP + 56;
 const DISPLAY_CHANGE: u32 = WM_APP + 57;
 const TIP_HOVER: u32 = WM_APP + 58;
+const GLASS_OFF: u32 = WM_APP + 59;
 const REFRESH: usize = 0x432;
 const HEALTH: usize = 0x431;
 const ICON_CAP: usize = 64;
@@ -81,15 +86,26 @@ struct Colors {
 fn colors(t: Theme) -> Colors {
     match t {
         Theme::Dark => Colors {
-            bg: 0x29241e,
-            text: 0xf4f2ec,
-            muted: 0xbfbbb0,
-            focus: 0x79582c,
-            pin: 0x3a3329,
-            danger: 0x3937bf,
-            active_marker: 0xf4f2ec,
-            hover: 0x534a40,
-            pin_marker: 0xbfdba8,
+            bg: 0x1e1612,
+            text: 0xfaf7f5,
+            muted: 0xc3b4aa,
+            focus: 0x6c4b34,
+            pin: 0x32261e,
+            danger: 0x2e2a70,
+            active_marker: 0xffb96c,
+            hover: 0x3f3129,
+            pin_marker: 0xd8b689,
+        },
+        Theme::Light => Colors {
+            bg: 0xfcf8f5,
+            text: 0x291c14,
+            muted: 0x635043,
+            focus: 0xffe5d0,
+            pin: 0xf8eee7,
+            danger: 0xe1dfff,
+            active_marker: 0xb95d18,
+            hover: 0xf7ebe1,
+            pin_marker: 0x426548,
         },
         Theme::Contrast => Colors {
             bg: 0x000000,
@@ -101,17 +117,6 @@ fn colors(t: Theme) -> Colors {
             active_marker: 0xffffff,
             hover: 0x595959,
             pin_marker: 0xf0f0f0,
-        },
-        Theme::Light => Colors {
-            bg: 0xf5f4ef,
-            text: 0x211d14,
-            muted: 0x514d40,
-            focus: 0xe2cda5,
-            pin: 0xe6e2d7,
-            danger: 0xc2c4f3,
-            active_marker: 0x211d14,
-            hover: 0xd7e5ef,
-            pin_marker: 0x426548,
         },
     }
 }
@@ -254,8 +259,12 @@ struct Tile {
 struct Frame {
     tiles: Vec<Tile>,
     palette: Colors,
+    width: i32,
     height: i32,
     dpi: u32,
+    radius: i32,
+    dark: bool,
+    style: WindowStyle,
 }
 /// Only visible, actually ellipsized window labels become native tooltip tools.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,6 +533,8 @@ fn track_hover(h: HWND, l: LPARAM) {
     }
 }
 thread_local! {
+    static GLASS_ACTIVE:Cell<bool>=const{Cell::new(false)};
+    static RESERVE_OWNER:Cell<isize>=const{Cell::new(0)};
     static TIPS:RefCell<Vec<TipCandidate>>=const {RefCell::new(Vec::new())};
     static HOVER_POINT:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
     static TRACK_LEAVE:Cell<bool>=const {Cell::new(false)};
@@ -537,6 +548,268 @@ thread_local! {
     static FONT:Cell<isize>=const {Cell::new(0)};
 }
 
+unsafe fn pill(dc: HDC, rect: &RECT, fill: u32, radius: i32) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let brush = GetStockObject(DC_BRUSH);
+    let pen = GetStockObject(NULL_PEN);
+    let prev_b = SelectObject(dc, brush);
+    let prev_p = SelectObject(dc, pen);
+    SetDCBrushColor(dc, fill);
+    RoundRect(
+        dc,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius.max(1) * 2,
+        radius.max(1) * 2,
+    );
+    if !prev_p.is_null() {
+        SelectObject(dc, prev_p);
+    }
+    if !prev_b.is_null() {
+        SelectObject(dc, prev_b);
+    }
+}
+/// Draw only dock content. Glass renderer calls this on two opaque backgrounds;
+/// the ordinary GDI fallback calls it once on its solid rounded window.
+unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandidate> {
+    let font = FONT.get();
+    let font = if font == 0 {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        font as HGDIOBJ
+    };
+    let prev = SelectObject(dc, font);
+    let bg = SetBkMode(dc, TRANSPARENT as i32);
+    let mut clipped = Vec::new();
+    let margin = scale(7, f.dpi).max(1);
+    let pad = scale(6, f.dpi).min(f.height / 3).max(1);
+    let radius = scale(10, f.dpi).max(1);
+    for t in &f.tiles {
+        let mut rect = RECT {
+            left: t.hit.left,
+            top: pad,
+            right: t.hit.right,
+            bottom: f.height - pad,
+        };
+        let hovered = t.hit.target != Target::None
+            && HOVER_POINT
+                .get()
+                .is_some_and(|(x, y)| x >= t.hit.left && x < t.hit.right && y >= 0 && y < f.height);
+        let background = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
+            Some(f.palette.danger)
+        } else if hovered {
+            Some(f.palette.hover)
+        } else if t.active {
+            Some(f.palette.focus)
+        } else if matches!(
+            t.kind,
+            Item::Pin(_)
+                | Item::Files
+                | Item::Launcher
+                | Item::Close
+                | Item::Restore
+                | Item::Minimize
+                | Item::CloseWindow
+                | Item::Cancel
+        ) {
+            Some(f.palette.pin)
+        } else {
+            None
+        };
+        if let Some(color) = background {
+            pill(dc, &rect, color, radius);
+        }
+        // Active task and pinned shortcut have clearly different small marks.
+        if t.active {
+            let w = scale(18, f.dpi).min((rect.right - rect.left).max(1));
+            let x = rect.left + (rect.right - rect.left - w) / 2;
+            let h = scale(3, f.dpi).max(1);
+            let line = RECT {
+                left: x,
+                top: (f.height - h - 1).max(0),
+                right: x + w,
+                bottom: f.height - 1,
+            };
+            pill(dc, &line, f.palette.active_marker, h);
+        }
+        if matches!(t.kind, Item::Pin(_)) {
+            let w = scale(12, f.dpi).min((rect.right - rect.left).max(1));
+            let x = rect.left + (rect.right - rect.left - w) / 2;
+            let h = scale(2, f.dpi).max(1);
+            let mark = RECT {
+                left: x,
+                top: rect.top,
+                right: x + w,
+                bottom: rect.top + h,
+            };
+            pill(dc, &mark, f.palette.pin_marker, h);
+        }
+        let icon_only = matches!(t.kind, Item::Window(_)) && matches!(f.style, WindowStyle::Icons);
+        let muted = match t.kind {
+            Item::Clock | Item::MenuTarget => true,
+            #[cfg(feature = "status")]
+            Item::Status => true,
+            _ => false,
+        };
+        SetTextColor(
+            dc,
+            if muted {
+                f.palette.muted
+            } else {
+                f.palette.text
+            },
+        );
+        let mut shown = t.label.as_str();
+        let mut fallback = String::new();
+        let align = if icon_only {
+            if let Some(icon) = t.icon.as_ref() {
+                let px = scale(26, f.dpi)
+                    .min(rect.right - rect.left - 2)
+                    .min(rect.bottom - rect.top - 2)
+                    .max(1);
+                DrawIconEx(
+                    dc,
+                    rect.left + (rect.right - rect.left - px) / 2,
+                    rect.top + (rect.bottom - rect.top - px) / 2,
+                    icon.0,
+                    px,
+                    px,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                if let Target::Window(id) = t.hit.target {
+                    if collect_tips && clipped.len() < TIP_CAP && !t.label.is_empty() {
+                        clipped.push(TipCandidate {
+                            left: t.hit.left,
+                            right: t.hit.right,
+                            height: f.height,
+                            identity: id,
+                            label: t.label.clone(),
+                        });
+                    }
+                }
+                continue;
+            }
+            if let Some(ch) = t.label.chars().find(|ch| !ch.is_whitespace()) {
+                fallback.extend(ch.to_uppercase());
+            }
+            if fallback.is_empty() {
+                fallback.push('?');
+            }
+            shown = &fallback;
+            DT_CENTER
+        } else if matches!(t.kind, Item::Pin(_) | Item::Window(_) | Item::MenuTarget) {
+            rect.left += margin;
+            rect.right -= margin;
+            if let Some(icon) = t.icon.as_ref() {
+                let px = scale(22, f.dpi).min(rect.bottom - rect.top - 2).max(1);
+                if rect.right - rect.left >= px + margin + 8 {
+                    DrawIconEx(
+                        dc,
+                        rect.left,
+                        rect.top + (rect.bottom - rect.top - px) / 2,
+                        icon.0,
+                        px,
+                        px,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                    rect.left += px + margin / 2;
+                }
+            }
+            DT_LEFT
+        } else {
+            DT_CENTER
+        };
+        let text = wide(shown);
+        if collect_tips && clipped.len() < TIP_CAP {
+            if let Target::Window(id) = t.hit.target {
+                let mut extent = zeroed();
+                let measured =
+                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent)
+                        != 0;
+                if !t.label.is_empty()
+                    && (icon_only || !measured || extent.cx > rect.right - rect.left)
+                {
+                    clipped.push(TipCandidate {
+                        left: t.hit.left,
+                        right: t.hit.right,
+                        height: f.height,
+                        identity: id,
+                        label: t.label.clone(),
+                    });
+                }
+            }
+        }
+        if rect.right > rect.left && rect.bottom > rect.top {
+            DrawTextW(
+                dc,
+                text.as_ptr(),
+                (text.len() - 1) as i32,
+                &mut rect,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+    }
+    if !prev.is_null() {
+        SelectObject(dc, prev);
+    }
+    SetBkMode(dc, bg);
+    clipped
+}
+fn clear_painted() {
+    PAINTED.set(Vec::new());
+    TIPS.set(Vec::new());
+    HOVER_POINT.set(None);
+    HOVER_TRACKED.set(None);
+    HOVER_READY.set(None);
+}
+fn apply_region(hwnd: HWND, w: i32, h: i32, radius: i32) -> io::Result<()> {
+    unsafe {
+        // The opaque fallback needs a genuine rounded silhouette, not
+        // transparent pixels in an unsupported redirection surface.
+        let radius = radius.min(w / 2).min(h / 2);
+        if radius <= 0 {
+            return Ok(());
+        }
+        let shape = CreateRoundRectRgn(
+            0,
+            0,
+            w.saturating_add(1),
+            h.saturating_add(1),
+            radius * 2,
+            radius * 2,
+        );
+        if shape.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        if SetWindowRgn(hwnd, shape, 1) == 0 {
+            DeleteObject(shape as HGDIOBJ);
+            return Err(io::Error::last_os_error());
+        }
+        // On success USER32 owns the region.
+        Ok(())
+    }
+}
+fn glass_off(h: HWND, dark: bool) -> io::Result<()> {
+    if GLASS_ACTIVE.get() {
+        if matches!(
+            configure_glass(h as isize, false, dark, GlassKind::Dock),
+            GlassMode::ResetFailed
+        ) {
+            return Err(fail("could not safely reset alpha redirection"));
+        }
+        GLASS_ACTIVE.set(false);
+        renderer::clear();
+    }
+    Ok(())
+}
 unsafe fn paint(hwnd: HWND) {
     struct Painting(HWND, PAINTSTRUCT);
     impl Drop for Painting {
@@ -553,171 +826,44 @@ unsafe fn paint(hwnd: HWND) {
         return;
     }
     FRAME.with(|cell| {
-        // Read-only frame ownership. A cache eviction cannot invalidate painted
-        // HICON handles because each tile keeps Rc ownership until the next frame.
         let frame = cell.borrow();
         let Some(f) = frame.as_ref() else {
             return;
         };
-        let brush = GetStockObject(DC_BRUSH) as HBRUSH;
-        let font = FONT.get();
-        let font = if font == 0 {
-            GetStockObject(DEFAULT_GUI_FONT)
-        } else {
-            font as HGDIOBJ
-        };
-        let prev = SelectObject(dc, font);
-        let bg = SetBkMode(dc, TRANSPARENT as i32);
-        let mut client = zeroed();
+        let mut client: RECT = zeroed();
         GetClientRect(hwnd, &mut client);
-        SetDCBrushColor(dc, f.palette.bg);
-        FillRect(dc, &client, brush);
-        let margin = scale(4, f.dpi).max(1);
-        let pixels = scale(18, f.dpi).min(f.height - margin * 2).max(1);
-        let mut clipped = Vec::new();
-        for t in &f.tiles {
-            let mut rect = RECT {
-                left: t.hit.left,
-                top: 0,
-                right: t.hit.right,
-                bottom: f.height,
-            };
-            let hovered = t.hit.target != Target::None
-                && HOVER_POINT.get().is_some_and(|(x, y)| {
-                    x >= rect.left && x < rect.right && y >= 0 && y < f.height
-                });
-            let background = if hovered {
-                Some(f.palette.hover)
-            } else if t.active {
-                Some(f.palette.focus)
-            } else {
-                match t.kind {
-                    Item::Pin(_) => Some(f.palette.pin),
-                    Item::CloseWindow => Some(f.palette.danger),
-                    _ => None,
-                }
-            };
-            if let Some(color) = background {
-                SetDCBrushColor(dc, color);
-                FillRect(dc, &rect, brush);
-            }
-            if matches!(
-                t.kind,
-                Item::Pin(_)
-                    | Item::Launcher
-                    | Item::Window(_)
-                    | Item::Restore
-                    | Item::Minimize
-                    | Item::CloseWindow
-                    | Item::Cancel
-            ) {
-                SetDCBrushColor(dc, f.palette.bg);
-                let border = RECT {
-                    left: rect.right - 1,
-                    top: 0,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                };
-                FillRect(dc, &border, brush);
-            }
-            if matches!(t.kind, Item::Pin(_)) {
-                let w = scale(16, f.dpi).min(rect.right - rect.left).max(1);
-                let h = scale(2, f.dpi).max(1).min(f.height.max(1));
-                let left = rect.left + (rect.right - rect.left - w) / 2;
-                SetDCBrushColor(dc, f.palette.pin_marker);
-                let mark = RECT {
-                    left,
-                    top: rect.top,
-                    right: left + w,
-                    bottom: rect.top + h,
-                };
-                FillRect(dc, &mark, brush);
-            }
-            if t.active {
-                let h = scale(3, f.dpi).max(1).min(f.height.max(1));
-                SetDCBrushColor(dc, f.palette.active_marker);
-                let marker = RECT {
-                    left: rect.left,
-                    top: rect.bottom - h,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                };
-                FillRect(dc, &marker, brush);
-            }
-            let muted = match t.kind {
-                Item::Clock | Item::MenuTarget => true,
-                #[cfg(feature = "status")]
-                Item::Status => true,
-                _ => false,
-            };
-            SetTextColor(
-                dc,
-                if muted {
-                    f.palette.muted
-                } else {
-                    f.palette.text
-                },
-            );
-            let align = if matches!(t.kind, Item::Pin(_) | Item::Window(_) | Item::MenuTarget) {
-                rect.left += margin;
-                rect.right -= margin;
-                if let Some(icon) = t
-                    .icon
-                    .as_ref()
-                    .filter(|_| rect.right - rect.left >= pixels + margin * 2 + 8)
-                {
-                    DrawIconEx(
-                        dc,
-                        rect.left,
-                        (f.height - pixels) / 2,
-                        icon.0,
-                        pixels,
-                        pixels,
-                        0,
-                        null_mut(),
-                        DI_NORMAL,
+        let w = client.right - client.left;
+        let h = client.bottom - client.top;
+        if w <= 0 || h <= 0 || h != f.height || w != f.width {
+            clear_painted();
+            return;
+        }
+        let mut alpha_result = None;
+        if GLASS_ACTIVE.get() {
+            match renderer::glass(dc, w, h, f) {
+                Ok(c) => alpha_result = Some(c),
+                Err(e) => {
+                    clear_painted();
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "dock alpha surface unavailable: {e}; switching to opaque"
                     );
-                    rect.left += pixels + margin;
-                }
-                DT_LEFT
-            } else {
-                DT_CENTER
-            };
-            let text = wide(&t.label);
-            if let Target::Window(id) = t.hit.target {
-                let mut extent = zeroed();
-                let measured =
-                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent)
-                        != 0;
-                if clipped.len() < TIP_CAP
-                    && !t.label.is_empty()
-                    && (!measured || extent.cx > rect.right - rect.left)
-                {
-                    clipped.push(TipCandidate {
-                        left: t.hit.left,
-                        right: t.hit.right,
-                        height: f.height,
-                        identity: id,
-                        label: t.label.clone(),
-                    });
+                    if glass_off(hwnd, f.dark).is_err() {
+                        PostMessageW(hwnd, STOP, 0, 0);
+                        return;
+                    }
                 }
             }
-            if rect.right > rect.left {
-                DrawTextW(
-                    dc,
-                    text.as_ptr(),
-                    (text.len() - 1) as i32,
-                    &mut rect,
-                    align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-            }
         }
-        if !prev.is_null() {
-            SelectObject(dc, prev);
-        }
-        SetBkMode(dc, bg);
-        // Clicks always reference the last completed paint, not a later
-        // enumeration or unpainted pending layout.
+        let clipped = if let Some(c) = alpha_result {
+            c
+        } else {
+            let brush = GetStockObject(DC_BRUSH) as HBRUSH;
+            SetDCBrushColor(dc, f.palette.bg);
+            FillRect(dc, &client, brush);
+            draw_contents(dc, f, true)
+        };
+        // Publish targets only after a successful completed visual frame.
         PAINTED.set(f.tiles.iter().map(|v| v.hit).collect());
         let changed = TIPS.with(|t| {
             let mut t = t.borrow_mut();
@@ -735,6 +881,15 @@ unsafe fn paint(hwnd: HWND) {
 }
 unsafe fn queue_click(h: HWND, button: Button, l: LPARAM) {
     let x = (l as u16) as i16 as i32;
+    let y = ((l as usize >> 16) as u16) as i16 as i32;
+    let inside = FRAME.with(|c| {
+        c.borrow().as_ref().is_some_and(|f| {
+            shell_platform::pixels::rounded_coverage(x, y, f.width, f.height, f.radius) > 0
+        })
+    });
+    if !inside {
+        return;
+    }
     let hit = PAINTED.with(|p| {
         p.borrow()
             .iter()
@@ -807,6 +962,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             notify_tip_refresh(h);
             0
         }
+        WM_SIZE => {
+            clear_painted();
+            0
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            PostMessageW(h, GLASS_OFF, 0, 0);
+            0
+        }
         WM_DISPLAYCHANGE => {
             PostMessageW(h, DISPLAY_CHANGE, 0, 0);
             0
@@ -839,6 +1002,8 @@ impl Drop for OwnedWindow {
             DestroyWindow(self.0);
         }
         FRAME.set(None);
+        renderer::clear();
+        GLASS_ACTIVE.set(false);
         TIPS.set(Vec::new());
         HOVER_POINT.set(None);
         TRACK_LEAVE.set(false);
@@ -848,6 +1013,71 @@ impl Drop for OwnedWindow {
         TIP_QUEUED.set(false);
         PAINTED.set(Vec::new());
         HITS.set(VecDeque::new());
+    }
+}
+unsafe extern "system" fn reservation_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let owner = RESERVE_OWNER.get() as HWND;
+    if m == CALLBACK && w == 1 && !owner.is_null() {
+        PostMessageW(owner, REPOSITION, 0, 0);
+        return 0;
+    }
+    if m == WM_DISPLAYCHANGE && !owner.is_null() {
+        PostMessageW(owner, DISPLAY_CHANGE, 0, 0);
+        return 0;
+    }
+    DefWindowProcW(h, m, w, l)
+}
+struct Reservation {
+    hwnd: HWND,
+    _class: Class,
+}
+impl Reservation {
+    unsafe fn new(
+        owner: HWND,
+        inst: windows_sys::Win32::Foundation::HINSTANCE,
+    ) -> io::Result<Self> {
+        let class_name = wide("LiteShell.Reserve.v01");
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = inst;
+        wc.lpfnWndProc = Some(reservation_proc);
+        wc.lpszClassName = class_name.as_ptr();
+        if RegisterClassW(&wc) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let class = Class(class_name, inst);
+        RESERVE_OWNER.set(owner as isize);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            class.0.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        if hwnd.is_null() {
+            RESERVE_OWNER.set(0);
+            return Err(io::Error::last_os_error());
+        }
+        // This HWND is never shown: it only negotiates the reservation; the
+        // independently positioned visible dock has real compact hit bounds.
+        Ok(Self {
+            hwnd,
+            _class: class,
+        })
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        RESERVE_OWNER.set(0);
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
     }
 }
 struct Class(Vec<u16>, windows_sys::Win32::Foundation::HINSTANCE);
@@ -875,7 +1105,7 @@ impl Font {
                 DEFAULT_CHARSET as u32,
                 0,
                 0,
-                CLEARTYPE_QUALITY as u32,
+                ANTIALIASED_QUALITY as u32,
                 0,
                 wide("Segoe UI").as_ptr(),
             );
@@ -925,7 +1155,7 @@ fn scale(n: i32, d: u32) -> i32 {
     n * d.clamp(48, 768) as i32 / 96
 }
 fn scaled(d: u32, density: Density) -> i32 {
-    scale(bar_height(density), d).clamp(1, 256)
+    dock::height(density, d)
 }
 fn refresh_windows(c: &mut Context, ui: &mut Ui) {
     c.state.windows = stable_windows(
@@ -984,6 +1214,9 @@ struct Ui<'a> {
     palette: Colors,
     clock_format: ClockFormat,
     density: Density,
+    layout: DockLayout,
+    style: WindowStyle,
+    dark: bool,
     quick_launch: bool,
     #[cfg(feature = "status")]
     status: Option<Box<StatusState>>,
@@ -999,6 +1232,7 @@ struct Ui<'a> {
     notice: Option<(Instant, &'static str)>,
 }
 impl<'a> Ui<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         pins: &'a [PinnedApp],
         palette: Colors,
@@ -1006,6 +1240,9 @@ impl<'a> Ui<'a> {
         density: Density,
         quick_launch: bool,
         status_enabled: bool,
+        layout: DockLayout,
+        style: WindowStyle,
+        dark: bool,
     ) -> Self {
         #[cfg(not(feature = "status"))]
         let _ = status_enabled;
@@ -1014,6 +1251,9 @@ impl<'a> Ui<'a> {
             palette,
             clock_format,
             density,
+            layout,
+            style,
+            dark,
             quick_launch,
             #[cfg(feature = "status")]
             status: status_enabled.then(|| Box::new(StatusState::new())),
@@ -1033,12 +1273,116 @@ impl<'a> Ui<'a> {
         self.notice = Some((Instant::now() + Duration::from_secs(5), label));
         c.state.clock = label.into();
     }
+    fn normalize(&mut self, c: &Context) {
+        if self.selection.is_some_and(|s| {
+            Instant::now() >= s.until || !c.state.windows.iter().any(|w| matches_window(w, s.id))
+        }) {
+            self.selection = None;
+        }
+        if !(self.quick_launch && (c.state.files_enabled || !self.pins.is_empty()))
+            || self.launcher_until.is_some_and(|t| Instant::now() >= t)
+        {
+            self.launcher_open = false;
+        }
+        if !self.launcher_open {
+            self.launcher_until = None;
+        }
+    }
+    fn content(&self, c: &Context) -> Content {
+        let launching = self.quick_launch && (c.state.files_enabled || !self.pins.is_empty());
+        #[cfg(feature = "status")]
+        let status = self.status.is_some();
+        #[cfg(not(feature = "status"))]
+        let status = false;
+        Content {
+            files: c.state.files_enabled,
+            pins: if self.launcher_open || !launching {
+                self.pins.len()
+            } else {
+                0
+            },
+            windows: if self.launcher_open {
+                0
+            } else {
+                c.state.windows.len()
+            },
+            launcher: if self.launcher_open {
+                LaunchSlot::Back
+            } else if launching {
+                LaunchSlot::Launch
+            } else {
+                LaunchSlot::None
+            },
+            clock: self.clock_format,
+            density: self.density,
+            style: self.style,
+            status: status && !self.launcher_open,
+        }
+    }
+    fn update(&mut self, h: HWND, c: &Context, edge: Edge, ab: Option<&AppBar>) -> io::Result<()> {
+        self.normalize(c);
+        let d = dpi(h);
+        let bounds = area(ab)?;
+        if ab.is_some() && bounds.3 - bounds.1 < reserve_height(self.layout, d, self.density) {
+            return Err(fail("negotiated appbar area is smaller than the dock"));
+        }
+        let gap = effective_gap(self.layout, d, self.density, ab.is_some());
+        let cap = (bounds.2 - bounds.0 - gap * 2).max(1);
+        if self.selection.is_some() && menu(cap, d, self.density).is_none() {
+            self.selection = None;
+        }
+        let width = dock::preferred_width(
+            cap,
+            d,
+            self.content(c),
+            self.layout,
+            self.selection.is_some(),
+        );
+        let target = dock::geometry(
+            bounds,
+            width,
+            scaled(d, self.density),
+            gap,
+            matches!(edge, Edge::Bottom),
+        )
+        .ok_or_else(|| fail("primary dock area too small"))?;
+        unsafe {
+            let mut current: RECT = zeroed();
+            if GetWindowRect(h, &mut current) == 0
+                || IsWindowVisible(h) == 0
+                || (current.left, current.top, current.right, current.bottom) != target
+            {
+                // Coordinates and dimensions changed. No clicks can reference
+                // old pixels while the new surface is being positioned/drawn.
+                FRAME.set(None);
+                clear_painted();
+                notify_tip_refresh(h);
+                if SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    target.0,
+                    target.1,
+                    target.2 - target.0,
+                    target.3 - target.1,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                apply_region(
+                    h,
+                    target.2 - target.0,
+                    target.3 - target.1,
+                    dock::rounding(self.layout, d),
+                )?;
+            }
+        }
+        self.frame(h, c);
+        Ok(())
+    }
     fn frame(&mut self, h: HWND, c: &Context) {
         let (w, height) = dims(h);
         let d = dpi(h);
-        if self.selection.is_some_and(|s| Instant::now() >= s.until) {
-            self.selection = None;
-        }
         let mut selected = self
             .selection
             .and_then(|s| c.state.windows.iter().find(|w| matches_window(w, s.id)));
@@ -1051,48 +1395,18 @@ impl<'a> Ui<'a> {
             self.selection = None;
             selected = None;
         }
-        let launching = self.quick_launch && (c.state.files_enabled || !self.pins.is_empty());
-        if !launching || self.launcher_until.is_some_and(|t| Instant::now() >= t) {
-            self.launcher_open = false;
-        }
-        if !self.launcher_open {
-            self.launcher_until = None;
-        }
-        #[cfg(feature = "status")]
-        let show_status = self.status.is_some();
-        #[cfg(not(feature = "status"))]
-        let show_status = false;
         let (slots, pages): (Slots, usize) = if let Some(s) = menu_slots {
             (s, self.pages)
-        } else if self.launcher_open {
-            place_with_status(
-                w,
-                d,
-                c.state.files_enabled,
-                self.pins.len(),
-                0,
-                self.launcher_page,
-                self.clock_format,
-                self.density,
-                LaunchSlot::Back,
-                false,
-            )
         } else {
-            place_with_status(
+            dock::arrange(
                 w,
                 d,
-                c.state.files_enabled,
-                if launching { 0 } else { self.pins.len() },
-                c.state.windows.len(),
-                self.page,
-                self.clock_format,
-                self.density,
-                if launching {
-                    LaunchSlot::Launch
+                self.content(c),
+                if self.launcher_open {
+                    self.launcher_page
                 } else {
-                    LaunchSlot::None
+                    self.page
                 },
-                show_status,
             )
         };
         if self.launcher_open {
@@ -1119,7 +1433,7 @@ impl<'a> Ui<'a> {
                 Item::Files => (Target::Files, "Files".into()),
                 Item::Launcher => (
                     Target::LaunchMenu,
-                    if self.launcher_open { "Back" } else { "Launch" }.into(),
+                    if self.launcher_open { "Back" } else { "Quick" }.into(),
                 ),
                 Item::Pin(i) => {
                     let Some(pin) = self.pins.get(i) else {
@@ -1190,15 +1504,19 @@ impl<'a> Ui<'a> {
         FRAME.set(Some(Frame {
             tiles,
             palette: self.palette,
+            width: w,
             height,
             dpi: d,
+            radius: dock::rounding(self.layout, d),
+            dark: self.dark,
+            style: self.style,
         }));
         unsafe {
             InvalidateRect(h, null(), 0);
         }
     }
 }
-fn files() -> io::Result<()> {
+fn files(theme: Theme, glass: bool) -> io::Result<()> {
     // Exact sibling executable only; no PATH lookup or invoked shell.
     // Singleton detection/focus belongs to FM, so an arbitrary matching window
     // class cannot be treated as the sibling process by the bar.
@@ -1208,13 +1526,24 @@ fn files() -> io::Result<()> {
         .ok_or_else(|| fail("No executable directory"))?
         .join("lite-fm.exe");
     Command::new(fm)
+        .arg("--theme")
+        .arg(if matches!(theme, Theme::Light) {
+            "light"
+        } else {
+            "dark"
+        })
+        .arg(if glass && !matches!(theme, Theme::Contrast) {
+            "--glass"
+        } else {
+            "--no-glass"
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
 }
-fn floating(h: HWND, edge: Edge, density: Density) -> io::Result<()> {
+fn work_area() -> io::Result<(i32, i32, i32, i32)> {
     unsafe {
         // Read only primary work area. Try mode never reserves pixels, hides
         // taskbars, or calls SPI_SETWORKAREA.
@@ -1246,41 +1575,31 @@ fn floating(h: HWND, edge: Edge, density: Density) -> io::Result<()> {
                 work.right = work.right.min(t.left);
             }
         }
-        let height = scaled(dpi(h), density);
-        let width = work.right - work.left;
-        if width < 1 || work.bottom - work.top < height {
+        if work.right <= work.left || work.bottom <= work.top {
             return Err(fail("primary work area too small"));
         }
-        let y = if matches!(edge, Edge::Bottom) {
-            work.bottom - height
-        } else {
-            work.top
-        };
-        let mut current: RECT = zeroed();
-        // Avoid resetting z-order for every WinEvent when placement is unchanged.
-        if GetWindowRect(h, &mut current) != 0
-            && IsWindowVisible(h) != 0
-            && (current.left, current.top, current.right, current.bottom)
-                == (work.left, y, work.right, y + height)
-        {
-            return Ok(());
-        }
-        if SetWindowPos(
-            h,
-            HWND_TOPMOST,
-            work.left,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        Ok((work.left, work.top, work.right, work.bottom))
     }
-    Ok(())
 }
-
+fn area(ab: Option<&AppBar>) -> io::Result<(i32, i32, i32, i32)> {
+    if let Some(ab) = ab {
+        ab.bounds()
+            .ok_or_else(|| fail("appbar did not provide reserved bounds"))
+    } else {
+        work_area()
+    }
+}
+fn effective_gap(layout: DockLayout, dpi: u32, density: Density, reserved: bool) -> i32 {
+    let margin = dock::margin(layout, dpi);
+    if reserved {
+        margin.min((256 - scaled(dpi, density)) / 2)
+    } else {
+        margin
+    }
+}
+fn reserve_height(layout: DockLayout, dpi: u32, density: Density) -> i32 {
+    (scaled(dpi, density) + 2 * effective_gap(layout, dpi, density, true)).clamp(1, 256)
+}
 #[allow(clippy::too_many_arguments)] // explicit startup options, no hidden global config
 pub fn run(
     files_enabled: bool,
@@ -1294,6 +1613,9 @@ pub fn run(
     density: Density,
     quick_launch: bool,
     status_enabled: bool,
+    glass: bool,
+    layout: DockLayout,
+    window_style: WindowStyle,
 ) -> io::Result<()> {
     let mut module = BarModule;
     let mut c = Context::default();
@@ -1331,7 +1653,7 @@ pub fn run(
             0,
             0,
             GetSystemMetrics(SM_CXSCREEN),
-            bar_height(density),
+            scaled(96, density),
             null_mut(),
             null_mut(),
             inst,
@@ -1341,6 +1663,17 @@ pub fn run(
             return Err(io::Error::last_os_error());
         }
         let _window = OwnedWindow(h);
+        let dark = !matches!(theme, Theme::Light);
+        match configure_glass(
+            h as isize,
+            glass && !matches!(theme, Theme::Contrast),
+            dark,
+            GlassKind::Dock,
+        ) {
+            GlassMode::PerPixel => GLASS_ACTIVE.set(true),
+            GlassMode::ResetFailed => return Err(fail("glass redirection could not be reset")),
+            _ => GLASS_ACTIVE.set(false),
+        }
         let font = Font;
         font.set(dpi(h), density);
         let hooks = WindowEvents::install(h as isize)?;
@@ -1351,11 +1684,15 @@ pub fn run(
             density,
             quick_launch,
             status_enabled,
+            layout,
+            window_style,
+            dark,
         );
         let mut tips = Tips::default();
         refresh_windows(&mut c, &mut ui);
-        floating(h, edge, density)?;
-        ui.frame(h, &c);
+        if !replace {
+            ui.update(h, &c, edge, None)?;
+        }
         if SetTimer(h, HEALTH, 1000, None) == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1366,17 +1703,30 @@ pub fn run(
         } else {
             None
         };
+        let reservation = if replace {
+            Some(Reservation::new(h, inst)?)
+        } else {
+            None
+        };
         let bottom = matches!(edge, Edge::Bottom);
         let mut current_dpi = dpi(h);
-        let mut height = scaled(current_dpi, density);
+        let mut height = reserve_height(layout, current_dpi, density);
         let mut ab = None;
         let result = (|| -> io::Result<()> {
             if guard.as_ref().is_some_and(|g| !g.healthy()) {
                 return Err(fail("replacement topology changed before reservation"));
             }
             if replace {
-                ab = Some(AppBar::register(h as isize, height, CALLBACK, bottom)?);
-                ui.frame(h, &c);
+                let reserve = reservation
+                    .as_ref()
+                    .ok_or_else(|| fail("missing reservation window"))?;
+                ab = Some(AppBar::register(
+                    reserve.hwnd as isize,
+                    height,
+                    CALLBACK,
+                    bottom,
+                )?);
+                ui.update(h, &c, edge, ab.as_ref())?;
             }
             let mut msg = zeroed();
             loop {
@@ -1400,10 +1750,7 @@ pub fn run(
                             KillTimer(h, REFRESH);
                             hooks.acknowledge();
                             refresh_windows(&mut c, &mut ui);
-                            if !replace {
-                                floating(h, edge, density)?;
-                            }
-                            ui.frame(h, &c);
+                            ui.update(h, &c, edge, ab.as_ref())?;
                             continue;
                         }
                         WM_TIMER if msg.wParam == HEALTH => {
@@ -1443,7 +1790,7 @@ pub fn run(
                                 || status_changed
                             {
                                 c.state.clock = t;
-                                ui.frame(h, &c);
+                                ui.update(h, &c, edge, ab.as_ref())?;
                             }
                             module
                                 .on_event(&Event::Tick, &mut c)
@@ -1459,6 +1806,11 @@ pub fn run(
                         TIP_REFRESH => {
                             TIP_QUEUED.set(false);
                             tips.sync(h);
+                            continue;
+                        }
+                        GLASS_OFF => {
+                            glass_off(h, dark)?;
+                            ui.update(h, &c, edge, ab.as_ref())?;
                             continue;
                         }
                         REPOSITION | DISPLAY_CHANGE => {
@@ -1477,22 +1829,26 @@ pub fn run(
                                 current_dpi = d;
                                 font.set(d, density);
                             }
-                            let new_h = scaled(d, density);
+                            let new_h = reserve_height(layout, d, density);
                             if height != new_h {
                                 height = new_h;
                                 if replace {
                                     drop(ab.take());
+                                    let reserve = reservation
+                                        .as_ref()
+                                        .ok_or_else(|| fail("missing reservation window"))?;
                                     ab = Some(AppBar::register(
-                                        h as isize, height, CALLBACK, bottom,
+                                        reserve.hwnd as isize,
+                                        height,
+                                        CALLBACK,
+                                        bottom,
                                     )?);
                                 }
                             }
                             if let Some(a) = ab.as_ref() {
                                 a.reposition()?;
-                            } else {
-                                floating(h, edge, density)?;
                             }
-                            ui.frame(h, &c);
+                            ui.update(h, &c, edge, ab.as_ref())?;
                             continue;
                         }
                         CLICK => {
@@ -1564,7 +1920,16 @@ pub fn run(
                                 }
                                 (Button::Right, Target::Window(id)) => {
                                     if c.state.windows.iter().any(|w| matches_window(w, id)) {
-                                        let (width, _) = dims(h);
+                                        let bounds = area(ab.as_ref())?;
+                                        let width = (bounds.2
+                                            - bounds.0
+                                            - 2 * effective_gap(
+                                                layout,
+                                                dpi(h),
+                                                density,
+                                                ab.is_some(),
+                                            ))
+                                        .max(1);
                                         if menu(width, dpi(h), density).is_some() {
                                             ui.launcher_open = false;
                                             ui.selection = Some(Selection {
@@ -1607,7 +1972,7 @@ pub fn run(
                                 match a {
                                     Action::Quit => stop = true,
                                     Action::OpenFiles => {
-                                        if let Err(e) = files() {
+                                        if let Err(e) = files(theme, glass) {
                                             eprintln!("Files could not open: {e}");
                                             ui.notice(&mut c, "Files err");
                                         }
@@ -1633,7 +1998,7 @@ pub fn run(
                             if refresh_after_action && SetTimer(h, REFRESH, 65, None) == 0 {
                                 return Err(io::Error::last_os_error());
                             }
-                            ui.frame(h, &c);
+                            ui.update(h, &c, edge, ab.as_ref())?;
                             continue;
                         }
                         _ => {}
@@ -1645,7 +2010,9 @@ pub fn run(
             Ok(())
         })();
         tips.hide();
+        ShowWindow(h, SW_HIDE);
         drop(ab.take());
+        drop(reservation);
         let restore = if let Some(g) = guard {
             g.finish()
         } else {

@@ -20,3 +20,9 @@ pub use events::{WindowEvents, WINDOWS_CHANGED};
 mod pins;
 #[cfg(all(windows, feature = "events"))]
 pub use pins::launch_pinned;
+
+#[cfg(windows)]
+mod glass;
+pub mod pixels;
+#[cfg(windows)]
+pub use glass::{configure_glass, GlassKind, GlassMode};

@@ -1,1 +1,4 @@
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+$ cargo clippy --locked --offline --workspace --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings
+    Checking shell-bar v0.6.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.6.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s

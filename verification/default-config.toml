@@ -1,6 +1,9 @@
-# lite-shell 0.5.0 default configuration
+# lite-shell 0.6.0 default configuration
 theme = "dark"
-edge = "top"
+edge = "bottom"
+glass = true
+layout = "floating"
+window_style = "icons"
 clock_format = "hm"
 density = "normal"
 quick_launch = false

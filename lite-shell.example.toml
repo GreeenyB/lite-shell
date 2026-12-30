@@ -1,5 +1,11 @@
 theme = "dark"
-edge = "top"
+edge = "bottom"
+# Native backdrop where OS and alpha support permit; opaque fallback otherwise.
+glass = true
+# floating (centered) or full edge strip
+layout = "floating"
+# icons, compact, or labels
+window_style = "icons"
 # hm, hms, ymd-hm, or dmy-hm
 clock_format = "hm"
 # compact, normal, or tall

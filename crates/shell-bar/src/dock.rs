@@ -1,0 +1,385 @@
+//! Portable floating-dock geometry. All widths are bounded by the usable monitor.
+//! Essential controls are allocated before optional status or task buttons.
+use super::layout::{bar_height, clock_width, Item, LaunchSlot, Slots};
+use shell_core::{ClockFormat, Density, DockLayout, WindowStyle};
+
+#[derive(Clone, Copy)]
+pub struct Content {
+    pub files: bool,
+    pub pins: usize,
+    pub windows: usize,
+    pub launcher: LaunchSlot,
+    pub clock: ClockFormat,
+    pub density: Density,
+    pub style: WindowStyle,
+    pub status: bool,
+}
+fn scaled(n: i32, d: u32) -> i32 {
+    n * d.clamp(48, 768) as i32 / 96
+}
+fn dwidth(n: i32, d: Density) -> i32 {
+    match d {
+        Density::Compact => n * 9 / 10,
+        Density::Normal => n,
+        Density::Tall => n * 11 / 10,
+    }
+}
+pub fn height(d: Density, dpi: u32) -> i32 {
+    scaled(bar_height(d), dpi).clamp(1, 232)
+}
+pub fn margin(layout: DockLayout, dpi: u32) -> i32 {
+    if matches!(layout, DockLayout::Floating) {
+        scaled(9, dpi).clamp(1, 64)
+    } else {
+        0
+    }
+}
+pub fn rounding(layout: DockLayout, dpi: u32) -> i32 {
+    if matches!(layout, DockLayout::Floating) {
+        scaled(17, dpi).max(1)
+    } else {
+        0
+    }
+}
+#[derive(Clone, Copy)]
+struct Metrics {
+    pad: i32,
+    gap: i32,
+    cluster: i32,
+    exit: i32,
+    files: i32,
+    launch: i32,
+    clock: i32,
+    status: i32,
+    next: i32,
+    pin: i32,
+    window: i32,
+}
+fn metrics(c: Content, dpi: u32) -> Metrics {
+    let s = |n| scaled(dwidth(n, c.density), dpi).max(1);
+    let window = s(match c.style {
+        WindowStyle::Icons => 43,
+        WindowStyle::Compact => 108,
+        WindowStyle::Labels => 158,
+    });
+    Metrics {
+        pad: s(7),
+        gap: s(4),
+        cluster: s(8),
+        exit: s(48),
+        files: s(62),
+        launch: s(68),
+        clock: s(clock_width(c.clock)),
+        status: s(260),
+        next: s(32),
+        pin: s(90),
+        window,
+    }
+}
+pub fn preferred_width(cap: i32, dpi: u32, c: Content, layout: DockLayout, menu_open: bool) -> i32 {
+    let cap = cap.max(1);
+    if matches!(layout, DockLayout::Full) {
+        return cap;
+    }
+    if menu_open {
+        return cap.min(scaled(dwidth(640, c.density), dpi).max(1));
+    }
+    let m = metrics(c, dpi);
+    let mut width = i64::from(m.pad * 2 + m.exit);
+    if c.files {
+        width += i64::from(m.files + m.gap);
+    }
+    if c.launcher != LaunchSlot::None {
+        width += i64::from(m.launch + m.gap);
+    }
+    if c.launcher != LaunchSlot::Back {
+        width += i64::from(m.clock + m.gap);
+        if c.status {
+            width += i64::from(m.status + m.cluster);
+        }
+    }
+    // Saturation keeps user-configured or OS-reported counts from overflowing.
+    let each = |n: usize, w: i32| {
+        (i64::try_from(n).unwrap_or(i64::MAX)).saturating_mul(i64::from(w + m.gap))
+    };
+    width = width
+        .saturating_add(each(c.pins, m.pin))
+        .saturating_add(each(c.windows, m.window));
+    if c.pins > 0 && c.windows > 0 {
+        width = width.saturating_add(i64::from(m.cluster));
+    }
+    width
+        .saturating_add(i64::from(m.cluster))
+        .clamp(1, i64::from(cap)) as i32
+}
+/// Actual client rectangle for centered dock, inset from reserved/usable edge.
+/// The returned rectangle never extends outside the available rectangle.
+pub fn geometry(
+    bounds: (i32, i32, i32, i32),
+    width: i32,
+    h: i32,
+    gap: i32,
+    bottom: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    let (left, top, right, bottom_edge) = bounds;
+    let w = right.checked_sub(left)?;
+    let height = bottom_edge.checked_sub(top)?;
+    if w <= 0 || height <= 0 {
+        return None;
+    }
+    let gx = gap.max(0).min((w - 1) / 2);
+    let gy = gap.max(0).min((height - 1) / 2);
+    let width = width.clamp(1, w - 2 * gx);
+    let h = h.clamp(1, height - 2 * gy);
+    let x = left.checked_add((w - width) / 2)?;
+    let y = if bottom {
+        bottom_edge.checked_sub(gy)?.checked_sub(h)?
+    } else {
+        top.checked_add(gy)?
+    };
+    Some((x, y, x.checked_add(width)?, y.checked_add(h)?))
+}
+pub fn arrange(width: i32, dpi: u32, c: Content, page: usize) -> (Slots, usize) {
+    let m = metrics(c, dpi);
+    let width = width.max(0);
+    let pad = m.pad.min((width / 2).saturating_sub(1).max(0));
+    let mut left = pad;
+    let mut right = width - pad;
+    let mut slots = Vec::new();
+    let exit = m.exit.min(right - left);
+    if exit > 0 {
+        slots.push((right - exit, right, Item::Close));
+        right -= exit;
+        right = (right - m.gap).max(left);
+    }
+    // Essential controls always fit before optional clock/status.
+    let launch = c.launcher != LaunchSlot::None;
+    let essential = usize::from(launch) + usize::from(c.files);
+    let mut remaining = essential;
+    for (on, desired, item) in [
+        (launch, m.launch, Item::Launcher),
+        (c.files, m.files, Item::Files),
+    ] {
+        if on {
+            let free = right - left;
+            let w = desired.min((free / remaining.max(1) as i32).max(0));
+            remaining = remaining.saturating_sub(1);
+            if w > 0 {
+                slots.push((left, left + w, item));
+                left += w;
+                left = (left
+                    + m.gap
+                        .min((right - left).saturating_sub(remaining as i32).max(0)))
+                .min(right);
+            }
+        }
+    }
+    let total = c.pins.saturating_add(c.windows);
+    let minimum = if total > 0 {
+        m.window.min(m.pin).max(1) + m.next.min(m.window) / 2
+    } else {
+        0
+    };
+    if c.launcher != LaunchSlot::Back && right - left >= m.clock + m.gap + minimum {
+        slots.push((right - m.clock, right, Item::Clock));
+        right -= m.clock + m.gap;
+    }
+    #[cfg(feature = "status")]
+    if c.status && c.launcher != LaunchSlot::Back && right - left >= m.status + m.cluster + minimum
+    {
+        slots.push((right - m.status, right, Item::Status));
+        right -= m.status + m.cluster;
+    }
+    if total == 0 || right <= left {
+        return (slots, 1);
+    }
+    let item_width = |i: usize| if i < c.pins { m.pin } else { m.window };
+    let item = |i: usize| {
+        if i < c.pins {
+            Item::Pin(i)
+        } else {
+            Item::Window(i - c.pins)
+        }
+    };
+    let gap_before = |i: usize| {
+        if i == c.pins && i > 0 {
+            m.cluster
+        } else {
+            m.gap
+        }
+    };
+    let capacity = right - left;
+    // Count natural widths using checked/saturating operations, not a count-sized allocation.
+    let pins = i64::try_from(c.pins)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(i64::from(m.pin + m.gap));
+    let wins = i64::try_from(c.windows)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(i64::from(m.window + m.gap));
+    let natural = pins
+        .saturating_add(wins)
+        .saturating_add(if c.pins > 0 && c.windows > 0 {
+            i64::from(m.cluster - m.gap)
+        } else {
+            0
+        })
+        .saturating_sub(i64::from(m.gap));
+    let overflow = natural > i64::from(capacity);
+    let next_w = if overflow {
+        m.next.min((capacity / 3).max(1))
+    } else {
+        0
+    };
+    let room = capacity
+        - next_w
+        - if next_w > 0 {
+            m.gap.min((capacity - next_w).saturating_sub(1))
+        } else {
+            0
+        };
+    if room <= 0 {
+        return (slots, 1);
+    }
+    // The OS list is bounded separately; defensive page iteration clamps pathological inputs.
+    let total = total.min(16384);
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while start < total {
+        let mut end = start;
+        let mut use_width = 0;
+        while end < total {
+            let gap = if end == start { 0 } else { gap_before(end) };
+            let w = item_width(end).min(room);
+            if end > start && use_width + gap + w > room {
+                break;
+            }
+            use_width += gap + w;
+            end += 1;
+        }
+        pages.push((start, end, use_width));
+        start = end;
+    }
+    let count = pages.len().max(1);
+    let (start, end, used) = pages[page.min(count - 1)];
+    // Center the tasks cluster in the available area, independent of side controls.
+    let mut cursor = left + (room - used) / 2;
+    for i in start..end {
+        if i > start {
+            cursor += gap_before(i);
+        }
+        let w = item_width(i).min(room);
+        slots.push((cursor, cursor + w, item(i)));
+        cursor += w;
+    }
+    if count > 1 && next_w > 0 {
+        slots.push((right - next_w, right, Item::Next));
+    }
+    (slots, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn content() -> Content {
+        Content {
+            files: true,
+            pins: 5,
+            windows: 20,
+            launcher: LaunchSlot::Launch,
+            clock: ClockFormat::Hm,
+            density: Density::Normal,
+            style: WindowStyle::Icons,
+            status: false,
+        }
+    }
+    #[test]
+    fn scaled_height_and_margin_stay_within_reservation_limit() {
+        for dpi in [48, 96, 120, 144, 192, 768, u32::MAX] {
+            for density in [Density::Compact, Density::Normal, Density::Tall] {
+                let h = height(density, dpi);
+                let m = margin(DockLayout::Floating, dpi);
+                assert!((1..=232).contains(&h));
+                assert!((1..=64).contains(&m));
+                assert!(rounding(DockLayout::Floating, dpi) > 0);
+                assert_eq!(margin(DockLayout::Full, dpi), 0);
+                assert_eq!(rounding(DockLayout::Full, dpi), 0);
+            }
+        }
+    }
+    #[test]
+    fn centered_and_inside_monitor() {
+        for negative_origin in [-1920, 0, 100] {
+            for bottom in [false, true] {
+                let b = (negative_origin, 20, negative_origin + 1200, 700);
+                let g = geometry(b, 500, 48, 9, bottom).unwrap();
+                assert_eq!(g.0 - b.0, b.2 - g.2);
+                assert!(g.0 >= b.0 && g.1 >= b.1 && g.2 <= b.2 && g.3 <= b.3);
+                assert_eq!(g.3 - g.1, 48);
+            }
+        }
+        assert!(geometry((0, 0, 0, 0), 1, 1, 1, false).is_none());
+    }
+    #[test]
+    fn natural_width_expands_and_caps() {
+        let mut c = content();
+        c.windows = 1;
+        c.pins = 0;
+        let narrow = preferred_width(1600, 96, c, DockLayout::Floating, false);
+        c.windows = 10;
+        assert!(preferred_width(1600, 96, c, DockLayout::Floating, false) > narrow);
+        assert_eq!(
+            preferred_width(340, 96, c, DockLayout::Floating, false),
+            340
+        );
+        assert_eq!(preferred_width(1400, 96, c, DockLayout::Full, false), 1400);
+        c.windows = usize::MAX;
+        assert_eq!(
+            preferred_width(1400, 96, c, DockLayout::Floating, false),
+            1400
+        );
+    }
+    #[test]
+    fn all_pages_reachable_for_each_style() {
+        for style in [
+            WindowStyle::Icons,
+            WindowStyle::Compact,
+            WindowStyle::Labels,
+        ] {
+            let mut c = content();
+            c.style = style;
+            let (_, pages) = arrange(800, 96, c, 0);
+            let mut pin = vec![];
+            let mut wins = vec![];
+            for p in 0..pages {
+                for (_, _, i) in arrange(800, 96, c, p).0 {
+                    match i {
+                        Item::Pin(n) => pin.push(n),
+                        Item::Window(n) => wins.push(n),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(pin, (0..5).collect::<Vec<_>>());
+            assert_eq!(wins, (0..20).collect::<Vec<_>>());
+        }
+    }
+    #[test]
+    fn tiles_never_overlap_and_exit_survives() {
+        for density in [Density::Compact, Density::Normal, Density::Tall] {
+            for dpi in [48, 96, 120, 144, 192, 768] {
+                for width in [0, 1, 120, 320, 640, 1920, 7680] {
+                    let mut c = content();
+                    c.density = density;
+                    c.status = true;
+                    let (mut s, _) = arrange(width, dpi, c, 999);
+                    s.sort_by_key(|v| v.0);
+                    assert!(s.iter().all(|v| v.0 >= 0 && v.1 > v.0 && v.1 <= width));
+                    assert!(s.windows(2).all(|v| v[0].1 <= v[1].0));
+                    if width > 0 {
+                        assert!(s.iter().any(|v| v.2 == Item::Close));
+                    }
+                }
+            }
+        }
+    }
+}

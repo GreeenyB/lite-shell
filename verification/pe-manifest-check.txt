@@ -1,0 +1,47 @@
+PE release file types and sizes:
+bin/lite-fm.exe:    PE32+ executable for MS Windows 6.00 (GUI), x86-64, 7 sections
+bin/lite-shell.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 6 sections
+ 598528 bin/lite-fm.exe
+ 693248 bin/lite-shell.exe
+1291776 total
+2bde1c3ddee4f424b13d7c6075d9f311133c24100dbffe8e17426c60a079ce4a  bin/lite-fm.exe
+a2eb400882da602e732b7a4365cee00ac54c32f4ecdcd44d9fbb7877cd8fe6e4  bin/lite-shell.exe
+---- bin/lite-fm.exe ----
+DllCharacteristics	00008160
+	DLL Name: bcryptprimitives.dll
+	DLL Name: api-ms-win-core-synch-l1-2-0.dll
+	DLL Name: comctl32.dll
+	00087fd8  <none>  0000  InitCommonControlsEx
+	DLL Name: dwmapi.dll
+	00087fe8  <none>  0000  DwmExtendFrameIntoClientArea
+	00087ff8  <none>  0000  DwmSetWindowAttribute
+	DLL Name: gdi32.dll
+	DLL Name: kernel32.dll
+	DLL Name: ole32.dll
+	DLL Name: shell32.dll
+	DLL Name: user32.dll
+	DLL Name: uxtheme.dll
+	DLL Name: ntdll.dll
+	00088478  <none>  0000  RtlGetVersion
+	DLL Name: msvcrt.dll
+---- bin/lite-shell.exe ----
+DllCharacteristics	00008160
+	DLL Name: bcryptprimitives.dll
+	DLL Name: api-ms-win-core-synch-l1-2-0.dll
+	DLL Name: comctl32.dll
+	0009ce88  <none>  0000  InitCommonControlsEx
+	DLL Name: dwmapi.dll
+	0009ce98  <none>  0000  DwmExtendFrameIntoClientArea
+	0009ceb0  <none>  0000  DwmSetWindowAttribute
+	DLL Name: gdi32.dll
+	0009cec0  <none>  0000  BitBlt
+	0009ced0  <none>  0000  CreateDIBSection
+	DLL Name: kernel32.dll
+	DLL Name: shell32.dll
+	DLL Name: user32.dll
+	DLL Name: ntdll.dll
+	0009d400  <none>  0000  RtlGetVersion
+	DLL Name: msvcrt.dll
+RT_MANIFEST (24), ID 1, language 0x409, 818 bytes: Common Controls 6.0.0.0, asInvoker/uiAccess=false PASS
+Dock DWM/DIB imports present; no UpdateLayeredWindow: PASS
+Final test sweep link: only COFF timestamp differs from preceding PE, all other bytes identical; staged latest hash.

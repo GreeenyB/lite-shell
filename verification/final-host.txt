@@ -1,98 +1,111 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
-     Running unittests src/main.rs (target/debug/build/shell-app/167baa302dd4a338/out/lite_shell-167baa302dd4a338)
+$ cargo test --locked --offline --workspace --all-features
+   Compiling shell-bar v0.6.0 (<project>/crates/shell-bar)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running unittests src/main.rs (target/debug/build/shell-app/8c53cbd112133c55/out/lite_shell-8c53cbd112133c55)
 
 running 1 test
 test config_paths::no_devices_or_streams ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/config_cli.rs (target/debug/build/shell-app/ea8ea99f2ab00df2/out/config_cli-ea8ea99f2ab00df2)
+     Running tests/config_cli.rs (target/debug/build/shell-app/7326ebd2d7bdaf9e/out/config_cli-7326ebd2d7bdaf9e)
 
 running 6 tests
-test no_conflicting_modes ... ok
-test reject_wrong_position_and_invalid_clock ... ok
 test no_symlink_follow ... ok
+test reject_wrong_position_and_invalid_clock ... ok
+test no_conflicting_modes ... ok
+test print_roundtrip_and_read_only ... ok
 test literal_wrong_key_gets_matching_cli_hint ... ok
 test rejects_unreadable_types_and_oversized_input ... ok
-test print_roundtrip_and_read_only ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-bar/1ece86e2e13e06dc/out/shell_bar-1ece86e2e13e06dc)
+     Running unittests src/lib.rs (target/debug/build/shell-bar/149acb77c541eacf/out/shell_bar-149acb77c541eacf)
 
-running 14 tests
+running 19 tests
+test dock::tests::natural_width_expands_and_caps ... ok
+test dock::tests::all_pages_reachable_for_each_style ... ok
+test dock::tests::centered_and_inside_monitor ... ok
+test dock::tests::scaled_height_and_margin_stay_within_reservation_limit ... ok
+test dock::tests::tiles_never_overlap_and_exit_survives ... ok
 test status::tests::percent_calculation_cannot_overflow ... ok
-test status::tests::system_ram_and_power_are_explicit ... ok
 test status::tests::unknown_or_invalid_never_invents_measurements ... ok
+test status::tests::system_ram_and_power_are_explicit ... ok
+test tests::formats_exact_local_fields ... ok
 test tests::density_sizes_and_launcher_bounds ... ok
 test tests::expanded_clock_keeps_layout_bounded ... ok
-test tests::formats_exact_local_fields ... ok
 test tests::optional_files_never_dispatch_when_disabled ... ok
 test tests::paging_shows_every_window ... ok
 test tests::pins_and_windows_paginate_without_starvation ... ok
 test tests::right_click_actions_not_truncated_into_misleading_buttons ... ok
 test tests::stable_order_preserves_same_identity_but_not_reused_handle ... ok
+test tests::status_layout_opt_in_and_bounded ... ok
 test tests::tiles_stay_in_bounds_do_not_overlap ... ok
 test tests::visible_window_and_exit_commands_preserve_identity ... ok
-test tests::status_layout_opt_in_and_bounded ... ok
 
-test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-core/7fdbc4c000453e1c/out/shell_core-7fdbc4c000453e1c)
+     Running unittests src/lib.rs (target/debug/build/shell-core/0d0776fac933663c/out/shell_core-0d0776fac933663c)
 
-running 34 tests
+running 37 tests
 test tests::backpressure ... ok
-test tests::bounded_config ... ok
 test tests::bare_fm_leaves_switch ... ok
-test desktop_policy::secondary_trays_require_explicit_consent ... ok
-test tests::bom ... ok
-test tests::conflicting_modes ... ok
-test tests::config_default ... ok
-test tests::fifo ... ok
-test tests::dupe_config ... ok
-test tests::fm_arg ... ok
-test tests::no_arguments_safe ... ok
-test tests::missing_paths ... ok
-test tests::rejects_typos ... ok
-test tests::reserved_mode ... ok
-test tests::theme_and_runtime_gate ... ok
-test tests::unknown_cli_rejected ... ok
-test v02_config_tests::bad_paths_are_rejected ... ok
-test v02_config_tests::defaults_unchanged ... ok
-test v02_config_tests::bounded_config_pins ... ok
-test v02_config_tests::config_bad_pins ... ok
+test tests::bounded_config ... ok
 test tests::explicit_modes ... ok
+test tests::dupe_config ... ok
+test tests::conflicting_modes ... ok
+test tests::fifo ... ok
+test tests::missing_paths ... ok
+test tests::no_arguments_safe ... ok
+test tests::reserved_mode ... ok
+test tests::fm_arg ... ok
+test tests::unknown_cli_rejected ... ok
+test tests::config_default ... ok
+test v02_config_tests::bad_paths_are_rejected ... ok
+test tests::bom ... ok
+test desktop_policy::secondary_trays_require_explicit_consent ... ok
+test tests::theme_and_runtime_gate ... ok
+test v02_config_tests::defaults_current_dock ... ok
+test tests::rejects_typos ... ok
 test v03_tests::check_mode_preserves_path ... ok
-test v02_config_tests::structured_arguments_are_preserved ... ok
-test v03_tests::check_obvious_invalid_pins ... ok
+test v02_config_tests::config_bad_pins ... ok
 test v03_tests::clock_values ... ok
-test v03_tests::no_gui_mode_mixes ... ok
+test v02_config_tests::bounded_config_pins ... ok
+test v02_config_tests::structured_arguments_are_preserved ... ok
 test v03_tests::print_mode ... ok
+test v03_tests::no_gui_mode_mixes ... ok
+test v03_tests::check_obvious_invalid_pins ... ok
 test v03_tests::wrong_position_explained ... ok
 test v03_tests::printed_template_round_trips ... ok
 test v04_tests::current_print_template_still_roundtrips ... ok
 test v04_tests::density_and_launcher_config ... ok
 test v04_tests::weird_quoted_key_gets_generic_hint ... ok
 test v04_tests::exact_key_hints ... ok
+test v06_dock_tests::explicit_legacy_and_styles ... ok
 test v05_status_tests::status_is_explicitly_off ... ok
+test v06_dock_tests::strict_dock_schema ... ok
+test v06_dock_tests::visual_defaults_and_roundtrip ... ok
 
-test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-fm/2e432f96104248cc/out/shell_fm-2e432f96104248cc)
+     Running unittests src/lib.rs (target/debug/build/shell-fm/0e576868cbfab77e/out/shell_fm-0e576868cbfab77e)
 
-running 19 tests
-test model::tests::concise_sizes ... ok
+running 22 tests
 test model::tests::cli_favorites_explicit ... ok
+test model::tests::concise_sizes ... ok
 test model::tests::dates_utc ... ok
 test model::tests::direction_label_is_contextual ... ok
 test model::tests::docs_not_programs ... ok
 test model::tests::escape_filter_and_popup_ownership ... ok
 test model::tests::explorer_selection_exact_fragment ... ok
 test model::tests::explorer_selection_rejects_ambiguity ... ok
-test model::tests::history_back_forward_branch_cap ... ok
+test model::tests::fm_theme_flags_and_defaults ... ok
 test model::tests::neutralize_bidi ... ok
 test model::tests::pins_capacity_and_remove ... ok
+test model::tests::palette_solid_text_contrast ... ok
+test model::tests::history_back_forward_branch_cap ... ok
 test model::tests::reject_device_names ... ok
+test model::tests::report_cells_and_column_sort ... ok
 test model::tests::saved_session_mapping ... ok
 test model::tests::search_literal ... ok
 test model::tests::selected_exact_metadata_and_unknowns ... ok
@@ -101,20 +114,24 @@ test model::tests::size_and_time_sort_stable_groups ... ok
 test model::tests::strict_local_shape ... ok
 test model::tests::strict_saved_toml ... ok
 
-test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/499df0bd3d60db4b/out/lite_fm-499df0bd3d60db4b)
+     Running unittests src/main.rs (target/debug/build/shell-fm/595aba00f258d88b/out/lite_fm-595aba00f258d88b)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-platform/c379801b2d65ce23/out/shell_platform-c379801b2d65ce23)
+     Running unittests src/lib.rs (target/debug/build/shell-platform/fc8c996959293c70/out/shell_platform-fc8c996959293c70)
 
-running 10 tests
+running 15 tests
 test edges::tests::negotiated_edges_respect_other_reservations ... ok
 test edges::tests::primary_edges_start_at_top_or_bottom ... ok
 test edges::tests::reject_zero_or_changed_snapshot_pid ... ok
+test pixels::tests::pixel_count_is_bounded ... ok
+test pixels::tests::premultiplies_and_transparent_is_zero ... ok
+test pixels::tests::recover_black_white_composites ... ok
+test pixels::tests::rounded_edges_and_bad_geometry ... ok
 test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
 test policy::tests::handshake_default_primary_only ... ok
 test policy::tests::malformed_protocol_denied ... ok
@@ -122,8 +139,9 @@ test policy::tests::secondary_explicit_opt_in ... ok
 test topology::tests::invalid_or_ambiguous_layout_is_not_safe_to_replace ... ok
 test topology::tests::monitor_callback_order_does_not_affect_identity ... ok
 test topology::tests::physical_changes_require_exit ... ok
+test pixels::tests::source_over_keeps_rgba_bounds ... ok
 
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
    Doc-tests shell_bar
 

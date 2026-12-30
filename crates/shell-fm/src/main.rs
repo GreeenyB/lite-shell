@@ -3,7 +3,7 @@
 fn main() {
     let res = shell_fm::parse_cli(std::env::args_os().skip(1))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-        .and_then(|a| shell_fm::run(a.start, a.favorites));
+        .and_then(|a| shell_fm::run(a.start, a.favorites, a.theme, a.glass));
     if let Err(e) = res {
         shell_fm::show_error(&e.to_string());
         std::process::exit(1);

@@ -39,12 +39,12 @@ impl Default for Modules {
         }
     }
 }
-/// Top preserves the previous default; Bottom is explicitly requested in TOML.
+/// Floating dock defaults to the bottom; prior top placement remains explicit.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
-    #[default]
     Top,
+    #[default]
     Bottom,
 }
 /// Deliberately finite clock layouts; no format interpreter or locale dependency.
@@ -66,10 +66,29 @@ pub enum Density {
     Normal,
     Tall,
 }
+/// Geometry of the visible dock, independent of any AppBar reservation.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockLayout {
+    #[default]
+    Floating,
+    Full,
+}
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowStyle {
+    #[default]
+    Icons,
+    Compact,
+    Labels,
+}
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.5.0 default configuration\n",
+    "# lite-shell 0.6.0 default configuration\n",
     "theme = \"dark\"\n",
-    "edge = \"top\"\n",
+    "edge = \"bottom\"\n",
+    "glass = true\n",
+    "layout = \"floating\"\n",
+    "window_style = \"icons\"\n",
     "clock_format = \"hm\"\n",
     "density = \"normal\"\n",
     "quick_launch = false\n",
@@ -90,19 +109,40 @@ pub struct PinnedApp {
     #[serde(default)]
     pub args: Vec<String>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Only has effect with --replace-bar; never removes native secondary bars by default.
     pub hide_secondary: bool,
     pub theme: Theme,
     pub edge: Edge,
+    pub glass: bool,
+    pub layout: DockLayout,
+    pub window_style: WindowStyle,
     pub clock_format: ClockFormat,
     pub density: Density,
     pub quick_launch: bool,
     pub status: bool,
     pub pins: Vec<PinnedApp>,
     pub modules: Modules,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            hide_secondary: false,
+            theme: Theme::default(),
+            edge: Edge::default(),
+            glass: true,
+            layout: DockLayout::default(),
+            window_style: WindowStyle::default(),
+            clock_format: ClockFormat::default(),
+            density: Density::default(),
+            quick_launch: false,
+            status: false,
+            pins: Vec::new(),
+            modules: Modules::default(),
+        }
+    }
 }
 impl Config {
     pub fn parse(s: &str) -> Result<Self> {
@@ -481,9 +521,9 @@ mod desktop_policy {
 mod v02_config_tests {
     use super::*;
     #[test]
-    fn defaults_unchanged() {
+    fn defaults_current_dock() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.edge, Edge::Top);
+        assert_eq!(c.edge, Edge::Bottom);
         assert!(c.pins.is_empty());
     }
     #[test]
@@ -685,5 +725,46 @@ mod v05_status_tests {
         assert!(!Config::parse(DEFAULT_CONFIG_TOML).unwrap().status);
         assert!(Config::parse("status=true").unwrap().status);
         assert!(Config::parse("status='auto'").is_err());
+    }
+}
+
+#[cfg(test)]
+mod v06_dock_tests {
+    use super::*;
+    #[test]
+    fn visual_defaults_and_roundtrip() {
+        let c = Config::parse(DEFAULT_CONFIG_TOML).unwrap();
+        assert_eq!(c, Config::default());
+        assert_eq!(c.edge, Edge::Bottom);
+        assert_eq!(c.layout, DockLayout::Floating);
+        assert_eq!(c.window_style, WindowStyle::Icons);
+        assert!(c.glass);
+    }
+    #[test]
+    fn explicit_legacy_and_styles() {
+        let c =
+            Config::parse("edge='top'\nlayout='full'\nglass=false\nwindow_style='labels'").unwrap();
+        assert_eq!(c.edge, Edge::Top);
+        assert_eq!(c.layout, DockLayout::Full);
+        assert_eq!(c.window_style, WindowStyle::Labels);
+        assert!(!c.glass);
+        assert_eq!(
+            Config::parse("window_style='compact'")
+                .unwrap()
+                .window_style,
+            WindowStyle::Compact
+        );
+    }
+    #[test]
+    fn strict_dock_schema() {
+        for s in [
+            "layout='wide'",
+            "window_style='list'",
+            "glass='on'",
+            "edge='middle'",
+            "glass_mode=true",
+        ] {
+            assert!(Config::parse(s).is_err(), "{s}")
+        }
     }
 }
