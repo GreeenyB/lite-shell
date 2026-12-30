@@ -77,6 +77,7 @@ mod layout {
         n * font_height(d) / 14
     }
 
+    #[cfg(test)]
     pub fn clock_width(clock: ClockFormat) -> i32 {
         match clock {
             ClockFormat::Hm => 65,
@@ -256,6 +257,8 @@ fn stable_windows(
     fresh.sort_by_key(|w| rank.get(&(w.id, w.pid)).copied().unwrap_or(usize::MAX));
     fresh
 }
+#[cfg(any(windows, test))]
+mod composite;
 #[cfg(any(windows, test))]
 mod dock;
 #[cfg(windows)]

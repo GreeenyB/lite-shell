@@ -1,4 +1,4 @@
-# lite-shell 0.6.0 default configuration
+# lite-shell 0.7.0 default configuration
 theme = "dark"
 edge = "bottom"
 glass = true
@@ -9,6 +9,7 @@ density = "normal"
 quick_launch = false
 # Optional status feature; no system status calls while disabled.
 status = false
+# v0.7 replacement is primary-only; keep false.
 hide_secondary = false
 # Pins are empty by default; append [[pins]] tables to define trusted executables.
 [modules]

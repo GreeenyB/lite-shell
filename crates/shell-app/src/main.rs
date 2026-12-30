@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.6.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.7.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporary primary tray replacement; guarded work area\n  --restore            restore the running session or perform safe recovery\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -215,6 +215,9 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
             }
         }
         Mode::Try | Mode::Replace => {
+            if matches!(c.mode, Mode::Replace) && cfg.hide_secondary {
+                return Err("v0.7 replacement is primary-only; set hide_secondary=false. No taskbar or work-area change was made".into());
+            }
             if !cfg.modules.bar || !cfg!(feature = "bar") {
                 return Err("bar disabled; nothing changed".into());
             }

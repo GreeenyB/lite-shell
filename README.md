@@ -1,8 +1,8 @@
-# lite-shell 0.6.0 • Windows x64
+# lite-shell 0.7.0 • Windows x64
 
-Dock native Win32/DWM/GDI, trình quản lý file cục bộ bằng Rust. Mặc định chuyển sang dock nổi, căn giữa phía dưới, icon cửa sổ và theme tối. Không WebView, không engine giao diện nặng, không dịch vụ nền.
+Dock native Win32/DWM/GDI, trình quản lý file cục bộ bằng Rust. Dock nổi căn giữa phía dưới, icon cửa sổ và theme tối. v0.7 chỉnh lại khoảng dành taskbar, viền/glyph và trạng thái dock, cùng ListView và toolbar FM. Không WebView, không engine giao diện nặng, không dịch vụ nền.
 
-**Bản build thử nghiệm.** Đã build/cross-check trên Linux; chưa chạy giao diện v0.6.0 hoặc đo RAM của bản này trên Windows. Không cần quyền admin. Explorer vẫn chạy và luôn dùng chế độ --try trước khi thử thay thế thanh tác vụ tạm thời.
+**Bản build thử nghiệm.** Đã build/cross-check trên Linux; chưa chạy giao diện v0.7.0 hoặc đo RAM của bản này trên Windows. Không cần quyền admin. Explorer vẫn chạy và luôn dùng chế độ --try trước khi thử thay thế thanh tác vụ tạm thời.
 
 ## 1. Chạy từ ZIP
 
@@ -41,7 +41,7 @@ File UTF-8, tối đa 16 KiB, đường dẫn ổ cục bộ. --check-config ch�
 | clock_format | hm | hm, hms, ymd-hm, dmy-hm |
 | quick_launch | false | Bật nút Launch cho pin/Files |
 | status | false | Thông tin pin/nguồn/RAM hệ thống, cần feature status |
-| hide_secondary | false | Chỉ có tác dụng trong --replace-bar |
+| hide_secondary | false | Giữ false: v0.7 chỉ thay taskbar chính; true được parse cho config cũ nhưng --replace-bar từ chối |
 
 Muốn thử lại dải toàn cạnh và tên cửa sổ:
 
@@ -69,7 +69,7 @@ Tài liệu API: [DWMWINDOWATTRIBUTE (Microsoft Learn)](https://learn.microsoft.
 
 ### Cửa sổ, pin, launcher
 
-- Click trái chuyển/thu nhỏ, click giữa thu nhỏ. Click phải: Restore/Minimize/Close/Cancel, không force kill. Windows có thể từ chối đưa một cửa sổ lên trước. Tooltip tên cửa sổ khi rê chuột; icon thiếu dùng fallback. Cache HICON hữu hạn, copy/destroy icon thuộc sở hữu đúng cách.
+- Click trái chuyển/thu nhỏ, click giữa thu nhỏ. Click phải: Restore/Minimize/Close/Cancel, không force kill. Windows có thể từ chối đưa một cửa sổ lên trước. Glyph Quick/Files/Exit nhỏ gọn, tooltip tên đầy đủ khi rê chuột. Window icon lấy từ cửa sổ/class trước, rồi thử icon tài nguyên từ EXE cục bộ đã kiểm; fallback glyph cửa sổ vector. Cache HICON hữu hạn, copy/destroy icon thuộc sở hữu đúng cách.
 - Pin tối đa 8 EXE GUI tin cậy, chỉ khởi chạy khi click. Khi nhiều mục, dùng nút chuyển trang. Nút Files/Exit và thao tác cần thiết được ưu tiên khi kẹp trong chiều rộng. Quick Launch là dải lựa chọn modeless chỉ gồm pin đã cấu hình và Files nếu bật, không quét app/index.
 - Pin không dùng shell string. EXE phải là đường dẫn tuyệt đối local đã xác minh, không UNC, reparse, device, script/shortcut hay các host lệnh thông thường. Args là danh sách đối số riêng. Chỉ cấu hình ứng dụng và đối số do bạn tin cậy.
 
@@ -82,7 +82,7 @@ args = []
 
 ### Status tùy chọn
 
-`status = true` khi muốn dùng. Bản giao build có feature status, config mặc định false; bản build không bật feature sẽ từ chối chạy bar với status=true. Khi off không tạo sampler/call API status. Khi on, lấy mẫu ban đầu và khoảng 15 giây qua health timer sẵn có; `SYS RAM n% free` là RAM vật lý khả dụng của toàn hệ thống, không phải private working set của dock. Tile có thể ẩn khi bar hẹp hoặc launcher mở.
+`status = true` khi muốn dùng. Bản giao build có feature status, config mặc định false; bản build không bật feature sẽ từ chối chạy bar với status=true. Khi off không tạo sampler/call API status. Khi on, lấy mẫu ban đầu và khoảng 15 giây qua health timer sẵn có; `RAM n%` là tỷ lệ RAM vật lý đang dùng của toàn hệ thống (total − available); tooltip nói rõ system RAM used, không phải private working set của dock. Tile có thể ẩn khi bar hẹp hoặc launcher mở.
 
 ## 3. FM
 
@@ -92,7 +92,7 @@ args = []
 .\bin\lite-fm.exe --theme light --no-glass "$env:USERPROFILE\Documents"
 ~~~
 
-Mặc định theme dark, glass yêu cầu bật; khi mở qua bar hoặc CLI shell, nhận theme (contrast ánh xạ dark/opaque) và glass của shell. Native Win32 report ListView với hàng/cột rõ ràng, chọn toàn hàng, yêu cầu double-buffer và manifest Common Controls v6 nhúng trong EXE; toolbar/address/filter/status theo palette sáng/tối. Một số phần native (ví dụ dialog hệ thống, combo/header theo Windows) có thể vẫn lấy theme của OS; không can thiệp undocumented dark hooks. Mica không được xác nhận trực tiếp trên Windows.
+Mặc định theme dark, glass yêu cầu bật; khi mở qua bar hoặc CLI shell, nhận theme (contrast ánh xạ dark/opaque) và glass của shell. Native Win32 report ListView với hàng/cột rõ ràng, chọn toàn hàng, yêu cầu double-buffer và manifest Common Controls v6 nhúng trong EXE; toolbar/address/filter/status theo palette sáng/tối. ListView dùng nền trung tính cho hàng thường và highlight riêng hàng chọn, header vẽ màu tối/sáng tại parent trực tiếp, glyph folder/file nhỏ, 2 toolbar gọn và status 1 dòng. Một số phần native (ví dụ scrollbar, combo popup/dialog hệ thống) có thể vẫn lấy theme của OS; không gọi ordinal uxtheme undocumented. Không cam kết mọi widget Windows có dark chrome. Mica không được xác nhận trực tiếp trên Windows.
 
 - Chọn ổ local, Back/Forward/Parent, address, lọc Ctrl+F hoặc Ctrl+L, Esc xóa lọc (giữ hành vi dropdown), sort, Copy name/path, status file bytes/modified UTC/attributes R/H. F5 cập nhật. Không quét đệ quy, không tính size thư mục.
 - Chỉ mở định dạng văn bản/hình/media/PDF đã cho phép qua ứng dụng mặc định; không sửa/xóa/di chuyển file, không chạy EXE/shortcut/script. File association do hệ điều hành và người dùng quản lý.
@@ -123,9 +123,11 @@ Giới hạn 16 KiB/12 mục saved, 12 pin phiên; không tự đọc file nếu
 .\bin\lite-shell.exe --restore
 ~~~
 
-Chỉ một mode. --replace-bar giữ một helper độc lập và chỉ ẩn các native tray được xác minh sau handshake. Mặc định primary-only. hide_secondary=true phải tự chọn; không có dock thay thế từng màn phụ. AppBar reservation của Windows tạm giữ dải cạnh; drawable dock/các ô nằm trong vùng đã thương lượng. Không sửa SPI work area vĩnh viễn, không thay Winlogon hoặc kết thúc Explorer. Thay đổi topology làm thoát replacement và phục hồi (không tự re-hide).
+Chỉ một mode. v0.7 chỉ thay taskbar của **màn chính**; `hide_secondary=true` bị từ chối trước khi thay đổi. Không thêm AppBar reservation vào vùng đã được Windows giảm. Parent và helper độc lập xác thực session/Explorer và snapshot chính xác physical work-area RECT + monitor/tray. Chỉ khi handshake, snapshot và recovery record hợp lệ, helper mới tạm ẩn native tray và dùng `SPI_SETWORKAREA` (không lưu user profile). Vùng mới lấy từ monitor và chỉ gỡ phần reservation cũ khớp chính xác về hình học với native tray cũ; giữ cạnh khác. Đối chiếu readback; geometry mơ hồ, thay đổi ngoài ownership hoặc topology/DPI/scale khác thì fail closed. Nếu appbar khác tạo vùng hoàn toàn trùng hình học, không thể luôn phân biệt được chỉ từ RECT. `--try` không ghi work area. Không thay Winlogon hoặc kết thúc Explorer.
 
-Exit hoặc Ctrl+C. Nếu treo, --restore ở terminal khác; nếu cần kết thúc riêng tiến trình UI, giữ helper còn sống. Nếu cả hai bị kill thì --restore force-show native Explorer tray sống còn không có snapshot hoàn toàn; nếu Explorer treo, Task Manager → Restart Windows Explorer. Không bảo đảm mọi crash/hung/OS failure được khôi phục tuyệt đối. Đừng cài Startup hoặc làm shell mặc định.
+Exit hoặc Ctrl+C. Nếu treo, --restore ở terminal khác, giữ helper còn sống khi kết thúc riêng UI. Journal local recovery nhỏ chỉ dùng khi cần phục hồi; chỉ áp lại snapshot khi đồng nhất session/desktop/monitor/DPI/scale/Explorer và vùng hiện tại phù hợp ownership, không áp RECT cũ lên màn khác. Journal không startup, không registry, không daemon. Nếu cả hai tiến trình mất và không còn xác nhận đúng record/ownership, --restore không đoán RECT; dùng Task Manager → Restart Windows Explorer, nếu cần sign out/in. File recovery (tối đa 4 KiB, ACL bảo vệ tài khoản hiện tại + SYSTEM) nằm trong LocalAppData với tên LiteShell-workarea-v07-<session>-<logon>.journal; sau khôi phục xác nhận, file được xóa. Nếu snapshot cũ bị từ chối, đừng chỉnh tọa độ trong đó. Chỉ xóa đúng file recovery cũ sau khi đã xác nhận Explorer và work area trở lại bình thường, không còn tiến trình lite-shell/guard đang chạy. Không bảo đảm mọi crash/hung/OS failure hay race với ứng dụng khác đều được khôi phục tự động. Không cài Startup hoặc làm shell mặc định.
+
+Do dùng SPI không lưu profile, app đang maximized có thể cần restore/remaximize để nhận vùng mới; `tools\check-workarea.ps1` là kiểm tra read-only so work-area thực trước/sau với monitor. Xem [WINDOWS_QA.md](WINDOWS_QA.md) để chạy kiểm tra an toàn. Không kết luận gap hết trên Windows chỉ từ kiểm tra build/logic.
 
 ## 5. Build và kiểm tra
 
@@ -159,6 +161,6 @@ Linux cross-build target x86_64-pc-windows-gnu dùng linker MinGW và windres t�
 .\tools\measure-ram.ps1 -Phase after-exit
 ~~~
 
-Chạy mỗi lệnh ở pha thực tế tương ứng. Script ghi local CSV; PrivateWorkingSetB khác PrivateBytesB (commit), SystemAvailableB có page cache/ứng dụng khác tác động. Kể cả guard trong số đo replacement. Không có số RAM v0.6.0 đo thật trong bản bàn giao, mức mục tiêu nhỏ chỉ là mục tiêu.
+Chạy mỗi lệnh ở pha thực tế tương ứng. Script ghi local CSV; PrivateWorkingSetB khác PrivateBytesB (commit), SystemAvailableB có page cache/ứng dụng khác tác động. Kể cả guard trong số đo replacement. Không có số RAM v0.7.0 đo thật trong bản bàn giao, mức mục tiêu nhỏ chỉ là mục tiêu. Checklist chi tiết: [WINDOWS_QA.md](WINDOWS_QA.md).
 
 **Giới hạn an toàn:** không Winlogon`Shell`, SYSTEM, Scheduled Task, registry persistence, PowerShell profile, Defender exclusion, updater, telemetry/network riêng hoặc injection. Không phải sandbox; file association, chương trình được ghim, tiến trình cùng user/OS ngoài trust boundary. Xem ARCHITECTURE.md và BUILD_REPORT.md.

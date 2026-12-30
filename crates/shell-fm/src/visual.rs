@@ -1,15 +1,16 @@
 //! Native color treatment only. No external rendering engine or undocumented
 //! theme ordinals. GDI brushes live until the parent and all children close.
-use super::{palette, FmTheme, Palette, Sort, SortKey};
+use super::{colorref_rgb as colorref, palette, FmTheme, Palette, Sort, SortKey};
 use std::{cell::Cell, io, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    UI::{Controls::*, WindowsAndMessaging::*},
+    UI::{
+        Controls::*,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::*,
+    },
 };
-pub const fn colorref(rgb: u32) -> u32 {
-    ((rgb & 0xff0000) >> 16) | (rgb & 0x00ff00) | ((rgb & 0xff) << 16)
-}
 #[derive(Clone, Copy)]
 struct Skin {
     p: Palette,
@@ -22,8 +23,8 @@ struct Skin {
 }
 thread_local! {
     static ACTIVE:Cell<Option<Skin>>=const{Cell::new(None)};
-    static LIST_HWND:Cell<HWND>=const{Cell::new(null_mut())};
     static HEADER_HWND:Cell<HWND>=const{Cell::new(null_mut())};
+    static LIST_HWND:Cell<HWND>=const{Cell::new(null_mut())};
     static SORT:Cell<Sort>=const{Cell::new(Sort{key:SortKey::Name,descending:false})};
 }
 pub struct SkinGuard {
@@ -71,8 +72,8 @@ impl SkinGuard {
 impl Drop for SkinGuard {
     fn drop(&mut self) {
         ACTIVE.with(|c| c.set(None));
-        LIST_HWND.with(|c| c.set(null_mut()));
         HEADER_HWND.with(|c| c.set(null_mut()));
+        LIST_HWND.with(|c| c.set(null_mut()));
         for b in self.brushes {
             unsafe {
                 DeleteObject(b);
@@ -95,6 +96,11 @@ pub fn attach_list(list: HWND) -> io::Result<HWND> {
     }
     untheme(list);
     untheme(header);
+    // Documented header hover tracking; preserve every other native style.
+    unsafe {
+        let style = GetWindowLongW(header, GWL_STYLE);
+        SetWindowLongW(header, GWL_STYLE, style | HDS_HOTTRACK as i32);
+    }
     if let Some(s) = ACTIVE.with(Cell::get) {
         unsafe {
             SendMessageW(list, LVM_SETBKCOLOR, 0, colorref(s.p.surface) as isize);
@@ -102,8 +108,13 @@ pub fn attach_list(list: HWND) -> io::Result<HWND> {
             SendMessageW(list, LVM_SETTEXTCOLOR, 0, colorref(s.p.text) as isize);
         }
     }
-    LIST_HWND.with(|c| c.set(list));
     HEADER_HWND.with(|c| c.set(header));
+    LIST_HWND.with(|c| c.set(list));
+    if unsafe { SetWindowSubclass(list, Some(list_header_subclass), 1, header as usize) } == 0 {
+        return Err(io::Error::other(
+            "Cannot install same-thread native report-header styling.",
+        ));
+    }
     Ok(header)
 }
 pub fn set_sort(sort: Sort) {
@@ -248,76 +259,257 @@ unsafe fn measure_combo(root: HWND, lp: LPARAM) -> Option<LRESULT> {
     m.itemHeight = 22 * dpi / 96;
     Some(1)
 }
-unsafe fn customdraw(s: Skin, lp: LPARAM) -> Option<LRESULT> {
-    if lp == 0 {
+
+// Row/subitem colors are completely reset from actual selection on every
+// item draw. CDIS_FOCUS/CDIS_SELECTED in customdraw are NOT the authority.
+unsafe fn list_row_draw(s: Skin, list: HWND, lp: LPARAM) -> Option<LRESULT> {
+    if lp == 0 || list.is_null() {
         return None;
     }
     let hdr = unsafe { &*(lp as *const NMHDR) };
-    if hdr.code != NM_CUSTOMDRAW {
+    if hdr.code != NM_CUSTOMDRAW || hdr.hwndFrom != list {
         return None;
     }
-    let list = LIST_HWND.with(Cell::get);
-    let header = HEADER_HWND.with(Cell::get);
-    if hdr.hwndFrom == list && !list.is_null() {
-        let cd = unsafe { &mut *(lp as *mut NMLVCUSTOMDRAW) };
-        let stage = cd.nmcd.dwDrawStage;
-        if stage == CDDS_PREPAINT {
-            return Some(CDRF_NOTIFYITEMDRAW as isize);
-        }
-        if stage == CDDS_ITEMPREPAINT || stage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) {
-            let selected = cd.nmcd.uItemState & CDIS_SELECTED != 0;
-            cd.clrText = colorref(if selected {
-                s.p.selected_text
-            } else {
-                s.p.text
-            });
-            cd.clrTextBk = colorref(if selected { s.p.selection } else { s.p.surface });
-            return Some(
-                (CDRF_NEWFONT
-                    | if stage == CDDS_ITEMPREPAINT {
-                        CDRF_NOTIFYSUBITEMDRAW
-                    } else {
-                        0
-                    }) as isize,
-            );
-        }
-        return Some(CDRF_DODEFAULT as isize);
+    let base = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+    let stage = base.dwDrawStage;
+    if stage == CDDS_PREPAINT {
+        return Some(CDRF_NOTIFYITEMDRAW as isize);
     }
-    if hdr.hwndFrom == header && !header.is_null() {
-        let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
-        if cd.dwDrawStage == CDDS_PREPAINT {
-            return Some(CDRF_NOTIFYITEMDRAW as isize);
-        }
-        if cd.dwDrawStage == CDDS_ITEMPREPAINT {
-            let _dc = SavedDc::capture(cd.hdc);
-            let mut r = cd.rc;
-            let label = header_text(cd.dwItemSpec, SORT.with(Cell::get));
-            let mut b = [0u16; 64];
-            let mut n = 0;
-            for ch in label.encode_utf16().take(63) {
-                b[n] = ch;
-                n += 1;
-            }
+    if stage == CDDS_ITEMPREPAINT || stage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) {
+        let item = base.dwItemSpec;
+        let count = unsafe { SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) }.max(0) as usize;
+        let selected = item < count
+            && unsafe { SendMessageW(list, LVM_GETITEMSTATE, item, LVIS_SELECTED as isize) }
+                & LVIS_SELECTED as isize
+                != 0
+            && unsafe { SendMessageW(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) }
+                == item as isize;
+        // Extended payload is used only at native ListView item/subitem stage.
+        let cd = unsafe { &mut *(lp as *mut NMLVCUSTOMDRAW) };
+        cd.clrText = colorref(if selected {
+            s.p.selected_text
+        } else {
+            s.p.text
+        });
+        cd.clrTextBk = colorref(if selected { s.p.selection } else { s.p.surface });
+        return Some(
+            (CDRF_NEWFONT
+                | if stage == CDDS_ITEMPREPAINT {
+                    CDRF_NOTIFYSUBITEMDRAW
+                } else {
+                    0
+                }) as isize,
+        );
+    }
+    Some(CDRF_DODEFAULT as isize)
+}
+unsafe fn header_customdraw(s: Skin, header: HWND, lp: LPARAM) -> Option<LRESULT> {
+    if lp == 0 || header.is_null() {
+        return None;
+    }
+    let hdr = unsafe { &*(lp as *const NMHDR) };
+    if hdr.code != NM_CUSTOMDRAW || hdr.hwndFrom != header {
+        return None;
+    }
+    let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+    if cd.dwDrawStage == CDDS_PREPAINT {
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetClientRect(header, &mut r) } != 0 {
             unsafe {
                 FillRect(cd.hdc, &r, s.raised);
-                FrameRect(cd.hdc, &r, s.border);
-                SetBkMode(cd.hdc, TRANSPARENT as i32);
-                SetTextColor(cd.hdc, colorref(s.p.text));
-                r.left = r.left.saturating_add(8);
-                r.right = r.right.saturating_sub(4);
-                DrawTextW(
-                    cd.hdc,
-                    b.as_ptr(),
-                    n as i32,
-                    &mut r,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
             }
-            return Some(CDRF_SKIPDEFAULT as isize);
         }
-        return Some(CDRF_DODEFAULT as isize);
+        return Some((CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize);
     }
-    None
+    if cd.dwDrawStage == CDDS_ITEMPREPAINT {
+        let _dc = SavedDc::capture(cd.hdc);
+        let mut r = cd.rc;
+        let label = header_text(cd.dwItemSpec, SORT.with(Cell::get));
+        let mut b = [0u16; 64];
+        let mut n = 0;
+        for ch in label.encode_utf16().take(63) {
+            b[n] = ch;
+            n += 1;
+        }
+        unsafe {
+            let hot = cd.uItemState & (CDIS_HOT | CDIS_SELECTED) != 0;
+            FillRect(cd.hdc, &r, if hot { s.pressed } else { s.raised });
+            let divider = RECT {
+                left: r.right.saturating_sub(1),
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            };
+            FillRect(cd.hdc, &divider, s.border);
+            SetBkMode(cd.hdc, TRANSPARENT as i32);
+            SetTextColor(cd.hdc, colorref(s.p.text));
+            r.left = r.left.saturating_add(8);
+            r.right = r.right.saturating_sub(5);
+            DrawTextW(
+                cd.hdc,
+                b.as_ptr(),
+                n as i32,
+                &mut r,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+        return Some(CDRF_SKIPDEFAULT as isize);
+    }
+    if cd.dwDrawStage == CDDS_POSTPAINT {
+        // Native header may paint the space after the last column itself.
+        // Refill only uncovered trailing band, never any real column/text.
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        let count = unsafe { SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) }.clamp(0, 3) as usize;
+        if unsafe { GetClientRect(header, &mut client) } != 0 && count > 0 {
+            let mut last = None;
+            for i in 0..count {
+                let mut item: RECT = unsafe { std::mem::zeroed() };
+                if unsafe { SendMessageW(header, HDM_GETITEMRECT, i, (&raw mut item) as isize) }
+                    != 0
+                {
+                    last = Some(last.map_or(item.right, |x: i32| x.max(item.right)));
+                } else {
+                    return Some(CDRF_DODEFAULT as isize);
+                }
+            }
+            if let Some(right) = last {
+                client.left = right.clamp(client.left, client.right);
+                if client.left < client.right {
+                    unsafe {
+                        FillRect(cd.hdc, &client, s.raised);
+                    }
+                }
+            }
+        }
+    }
+    Some(CDRF_DODEFAULT as isize)
+}
+// The report header's actual parent is the ListView, not the FM root.
+// Subclass the native list only for its own header's synchronous draw message;
+// never override click, keyboard, selection, resize or accessibility handling.
+unsafe extern "system" fn list_header_subclass(
+    hwnd: HWND,
+    m: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    if m == WM_NOTIFY {
+        if let Some(s) = ACTIVE.with(Cell::get) {
+            if let Some(result) = unsafe { header_customdraw(s, data as HWND, lp) } {
+                return result;
+            }
+        }
+    }
+    if m == WM_NCDESTROY {
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(list_header_subclass), id);
+        }
+        HEADER_HWND.with(|c| c.set(null_mut()));
+        LIST_HWND.with(|c| c.set(null_mut()));
+    }
+    unsafe { DefSubclassProc(hwnd, m, wp, lp) }
+}
+/// Two flat file/folder silhouettes and one blocked-entry variant. Use a
+/// private 32-bit alpha image list; no shell icon handler, thumbnail or I/O.
+pub struct SmallImages {
+    handle: HIMAGELIST,
+}
+impl SmallImages {
+    pub fn new(dpi: u32) -> io::Result<Self> {
+        let sz = (16 * dpi.clamp(96, 768) / 96).clamp(16, 48) as i32;
+        let handle = unsafe { ImageList_Create(sz, sz, ILC_COLOR32, 3, 0) };
+        if handle == 0 {
+            return Err(io::Error::other("Cannot allocate FM glyph list."));
+        }
+        let images = Self { handle };
+        for kind in 0..3 {
+            let bitmap = glyph_bitmap(sz, kind)?;
+            let idx = unsafe { ImageList_Add(handle, bitmap, null_mut()) };
+            unsafe {
+                DeleteObject(bitmap);
+            }
+            if idx != kind {
+                return Err(io::Error::other("Cannot add FM glyph."));
+            }
+        }
+        Ok(images)
+    }
+    pub fn handle(&self) -> HIMAGELIST {
+        self.handle
+    }
+}
+impl Drop for SmallImages {
+    fn drop(&mut self) {
+        unsafe {
+            ImageList_Destroy(self.handle);
+        }
+    }
+}
+fn glyph_bitmap(sz: i32, kind: i32) -> io::Result<HBITMAP> {
+    let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let mut bits = std::ptr::null_mut();
+    let bitmap =
+        unsafe { CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+    if bitmap.is_null() || bits.is_null() {
+        if !bitmap.is_null() {
+            unsafe {
+                DeleteObject(bitmap);
+            }
+        }
+        return Err(io::Error::other("Cannot allocate local FM glyph bitmap."));
+    }
+    let px = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u32>(), (sz * sz) as usize) };
+    // 32-bit ARGB DIB: zero background alpha, opaque drawn glyph pixels.
+    px.fill(0);
+    for y in 0..sz {
+        for x in 0..sz {
+            let a = x * 16 / sz;
+            let b = y * 16 / sz;
+            let rgb = if kind == 0 {
+                // Folder tab, neutral-gold body, modest outline.
+                if (2..8).contains(&a) && (3..6).contains(&b) {
+                    Some(0xd2ac63)
+                } else if (1..15).contains(&a) && (5..14).contains(&b) {
+                    Some(if b == 5 || b == 13 || a == 1 || a == 14 {
+                        0xa1804a
+                    } else {
+                        0xd5b373
+                    })
+                } else {
+                    None
+                }
+            } else if (4..13).contains(&a)
+                && (2..15).contains(&b)
+                && !(a >= 10 && b < 5 && a - 9 > b - 2)
+            {
+                if kind == 2 && a >= 8 && b >= 10 && a + b >= 20 && a + b <= 23 {
+                    Some(0xe18989)
+                } else {
+                    Some(
+                        if a == 4 || a == 12 || b == 2 || b == 14 || a >= 10 && b < 5 {
+                            0x919ba8
+                        } else {
+                            0xc3cad5
+                        },
+                    )
+                }
+            } else {
+                None
+            };
+            if let Some(rgb) = rgb {
+                px[(y * sz + x) as usize] = 0xff000000 | rgb;
+            }
+        }
+    }
+    Ok(bitmap)
 }
 pub unsafe fn message(root: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let s = ACTIVE.with(Cell::get)?;
@@ -348,7 +540,10 @@ pub unsafe fn message(root: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         }
         WM_DRAWITEM => unsafe { button(root, s, lp).or_else(|| combo(root, s, lp)) },
         WM_MEASUREITEM => unsafe { measure_combo(root, lp) },
-        WM_NOTIFY => unsafe { customdraw(s, lp) },
+        WM_NOTIFY => unsafe {
+            list_row_draw(s, LIST_HWND.with(Cell::get), lp)
+                .or_else(|| header_customdraw(s, HEADER_HWND.with(Cell::get), lp))
+        },
         _ => None,
     }
 }

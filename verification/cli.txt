@@ -1,8 +1,8 @@
-lite-shell 0.6.0
-lite-shell 0.6.0
+lite-shell 0.7.0
+lite-shell 0.7.0
   --try                overlay; native taskbar stays visible (default)
-  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard
-  --restore            ask the running session to restore Explorer
+  --replace-bar        temporary primary tray replacement; guarded work area
+  --restore            restore the running session or perform safe recovery
   --fm [LOCAL_PATH]    open the separate file browser
   --config <PATH>      strict local TOML; never enables replacement
   --check-config <PATH>  validate local TOML, no GUI
@@ -57,6 +57,8 @@ invalid type: string "yes", expected a boolean
 
 Invalid config rejected: exit 1
 Config OK (syntax and schema; no GUI or application launch)
+Config OK (syntax and schema; no GUI or application launch)
+Old config parse compatibility (replacement runtime rejection reviewed, not executed)
 lite-shell: Choose only one operating mode
 lite-shell: Unknown option "--bogus"; try --help
 CLI smoke PASS; no UI or Windows action executed.

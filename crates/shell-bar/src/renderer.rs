@@ -1,10 +1,9 @@
 //! Bounded redirected-alpha renderer. GDI text and icons are drawn into black
 //! and white scratch DIBs, so RGB coverage can be recovered without treating
 //! GDI's undefined alpha bytes as opacity. Neither surface is layered.
-use super::{draw_contents, Frame, TipCandidate};
-use shell_platform::pixels::{
-    checked_pixel_len, over, premultiply, recover_icon, rounded_coverage,
-};
+use super::{draw_contents, glass_layers, Frame, TipCandidate};
+use crate::composite::Surface;
+use shell_platform::pixels::{checked_pixel_len, premultiply, rounded_coverage};
 use std::{
     cell::RefCell,
     io,
@@ -88,13 +87,6 @@ thread_local! {static BUFFERS:RefCell<Option<Pair>>=const{RefCell::new(None)};}
 pub fn clear() {
     BUFFERS.set(None);
 }
-fn clip_pixel(pixel: u32, coverage: u8) -> u32 {
-    let mul = |n: u32| (n * u32::from(coverage) + 127) / 255;
-    mul(pixel & 255)
-        | (mul((pixel >> 8) & 255) << 8)
-        | (mul((pixel >> 16) & 255) << 16)
-        | (mul(pixel >> 24) << 24)
-}
 unsafe fn solid(dc: HDC, w: i32, h: i32, color: u32) -> io::Result<()> {
     let brush = GetStockObject(DC_BRUSH) as HBRUSH;
     SetDCBrushColor(dc, color);
@@ -120,9 +112,9 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
         }
         let pair = bufs.as_mut().expect("created bounds");
         solid(pair.black.dc, w, h, 0)?;
-        let clipped = draw_contents(pair.black.dc, frame, true);
+        let clipped = draw_contents(pair.black.dc, frame, true, true);
         solid(pair.white.dc, w, h, 0xffffff)?;
-        draw_contents(pair.white.dc, frame, false);
+        draw_contents(pair.white.dc, frame, false, true);
         if GdiFlush() == 0 {
             return Err(io::Error::other("GDI flush failed"));
         }
@@ -137,29 +129,47 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
             ((color >> 8) & 255) as u8,
             ((color >> 16) & 255) as u8,
         );
-        let panel = premultiply(r, g, b, 210);
+        let panel = premultiply(r, g, b, super::dock::panel_alpha(frame.dark));
         let edge = if frame.dark {
-            premultiply(240, 246, 255, 45)
+            premultiply(240, 246, 255, 41)
         } else {
-            premultiply(40, 55, 75, 30)
+            premultiply(40, 55, 75, 41)
         };
-        let radius = frame.radius;
+        let surface = Surface {
+            w,
+            h,
+            radius: frame.radius,
+            panel,
+            edge,
+        };
+        let layers = glass_layers(frame);
+        let mut layer_index = 0usize;
         for (i, (black, white)) in black.iter_mut().zip(white.iter()).enumerate() {
             let x = (i % (w as usize)) as i32;
             let y = (i / (w as usize)) as i32;
-            let coverage = rounded_coverage(x, y, w, h, radius);
-            if coverage == 0 {
-                *black = 0;
-                continue;
+            if x == 0 {
+                layer_index = 0;
             }
-            let inside = if w > 2 && h > 2 {
-                rounded_coverage(x - 1, y - 1, w - 2, h - 2, (radius - 1).max(0))
-            } else {
-                0
-            };
-            let base = over(panel, clip_pixel(edge, 255 - inside));
-            let content = recover_icon(*black, *white);
-            *black = clip_pixel(over(base, content), coverage);
+            while layer_index < layers.len() && x >= layers[layer_index].right {
+                layer_index += 1;
+            }
+            let mut layer_pixel = 0;
+            if let Some(layer) = layers
+                .get(layer_index)
+                .filter(|l| x >= l.left && x < l.right && y >= l.top && y < l.bottom)
+            {
+                let cov = rounded_coverage(
+                    x - layer.left,
+                    y - layer.top,
+                    layer.right - layer.left,
+                    layer.bottom - layer.top,
+                    layer.radius,
+                );
+                let alpha = ((u16::from(layer.alpha) * u16::from(cov) + 127) / 255) as u8;
+                let rgb = layer.color;
+                layer_pixel = premultiply(rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, alpha);
+            }
+            *black = surface.pixel(x, y, layer_pixel, *black, *white);
         }
         if BitBlt(target, 0, 0, w, h, pair.black.dc, 0, 0, SRCCOPY) == 0 {
             return Err(io::Error::last_os_error());
@@ -169,14 +179,4 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
         }
         Ok(clipped)
     })
-}
-#[cfg(test)]
-mod tests {
-    use super::clip_pixel;
-    #[test]
-    fn coverage_zeroes_and_preserves_complete_pixels() {
-        assert_eq!(clip_pixel(0xff804020, 0), 0);
-        assert_eq!(clip_pixel(0xff804020, 255), 0xff804020);
-        assert_eq!(clip_pixel(0xff804020, 128), 0x80402010);
-    }
 }

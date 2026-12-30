@@ -14,7 +14,7 @@ density = "normal"
 quick_launch = false
 # Requires the optional compile-time status feature; no probes while off.
 status = false
-# Hides secondary Explorer bars only if --replace-bar is explicitly used.
+# v0.7 replacement is primary-only; keep false. True parses for old configs but --replace-bar rejects it.
 hide_secondary = false
 [modules]
 bar = true

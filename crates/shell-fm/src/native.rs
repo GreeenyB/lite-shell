@@ -45,12 +45,9 @@ const DRIVE: usize = 110;
 const GO: usize = 111;
 const SORT: usize = 112;
 const DIRECTION: usize = 113;
-const COPY_NAME: usize = 115;
 const SHOW_EXPLORER: usize = 121;
 const PINS: usize = 116;
-const PIN_HERE: usize = 117;
-const PIN_OPEN: usize = 118;
-const PIN_REMOVE: usize = 119;
+const REFRESH_BUTTON: usize = 123;
 const MAX_PATH_CHARS: usize = 32767;
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
@@ -408,11 +405,12 @@ fn init_report(list: HWND) -> io::Result<HWND> {
     }
     visual::attach_list(list)
 }
-fn append_report_row(list: HWND, row: usize, cells: [String; 3]) -> bool {
+fn append_report_row(list: HWND, row: usize, cells: [String; 3], image: i32) -> bool {
     for (col, cell) in cells.into_iter().enumerate() {
         let mut b = w(&cell);
         let item = LVITEMW {
-            mask: LVIF_TEXT,
+            mask: LVIF_TEXT | if col == 0 { LVIF_IMAGE } else { 0 },
+            iImage: image,
             iItem: row as i32,
             iSubItem: col as i32,
             pszText: b.as_mut_ptr(),
@@ -605,20 +603,80 @@ fn make_font(root: HWND, dpi: u32) -> HFONT {
     }
     unsafe { CreateFontIndirectW(&n.lfMessageFont) }
 }
+
+struct Popup(HMENU);
+impl Popup {
+    fn new() -> io::Result<Self> {
+        let h = unsafe { CreatePopupMenu() };
+        if h.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(Self(h))
+        }
+    }
+    fn item(&self, id: usize, title: &str, enabled: bool, checked: bool) -> io::Result<()> {
+        let title = w(title);
+        let mut flags = MF_STRING;
+        if !enabled {
+            flags |= MF_GRAYED;
+        }
+        if checked {
+            flags |= MF_CHECKED;
+        }
+        if unsafe { AppendMenuW(self.0, flags, id, title.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    fn divider(&self) -> io::Result<()> {
+        if unsafe { AppendMenuW(self.0, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    fn select(&self, root: HWND, button: HWND) -> io::Result<Option<usize>> {
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(button, &mut r) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Native modal menu owns its own keyboard/selection loop. Only a
+        // returned command ID is used after the menu closes.
+        let id = unsafe {
+            TrackPopupMenu(
+                self.0,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                r.left,
+                r.bottom,
+                0,
+                root,
+                null(),
+            )
+        };
+        Ok((id > 0).then_some(id as usize))
+    }
+}
+impl Drop for Popup {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyMenu(self.0);
+        }
+    }
+}
+fn menu_path(path: &Path) -> String {
+    let text = label(path.as_os_str());
+    let mut shortened = text.chars().take(72).collect::<String>();
+    if text.chars().count() > 72 {
+        shortened.push('…');
+    }
+    shortened.replace('&', "&&")
+}
 struct Ui {
     root: HWND,
     up: HWND,
     open: HWND,
     copy: HWND,
-    copy_name: HWND,
     show_explorer: HWND,
-    detail_status: HWND,
     selected_details: Option<(usize, SelectedDetails)>,
-    pinbox: HWND,
-    pinhere: HWND,
-    pinopen: HWND,
-    pinremove: HWND,
-    pinlabel: HWND,
     pins: Pins,
     saved: Vec<SavedFavorite>,
     search: HWND,
@@ -629,7 +687,9 @@ struct Ui {
     forward: HWND,
     drive: HWND,
     go: HWND,
-    sortbox: HWND,
+    sort_button: HWND,
+    refresh_button: HWND,
+    favorites_button: HWND,
     direction: HWND,
     header: HWND,
     drives: Vec<PathBuf>,
@@ -642,14 +702,37 @@ struct Ui {
     skipped: usize,
     font: HFONT,
     font_dpi: u32,
+    images: Option<visual::SmallImages>,
+    images_dpi: u32,
     small: bool,
     list_error: bool,
 }
 impl Drop for Ui {
     fn drop(&mut self) {
+        // LVS_SHAREIMAGELISTS makes ownership fully ours; detach before drop.
+        if let Some(images) = self.images.as_ref() {
+            unsafe {
+                if IsWindow(self.list) != 0 {
+                    SendMessageW(self.list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, 0);
+                    if SendMessageW(self.list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0)
+                        == images.handle()
+                    {
+                        DestroyWindow(self.list);
+                    }
+                }
+            }
+        }
+        if self.images.as_ref().is_some_and(|images| unsafe {
+            IsWindow(self.list) != 0
+                && SendMessageW(self.list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0)
+                    == images.handle()
+        }) {
+            // Unexpected OS teardown failure: don't free an image list still
+            // referenced by a live control. Its process resources are reclaimed on exit.
+            std::mem::forget(self.images.take());
+        }
         if !self.font.is_null() {
             unsafe {
-                // If returning early while still open, detach font from the controls first.
                 let stock = GetStockObject(DEFAULT_GUI_FONT) as usize;
                 for h in self.controls() {
                     if IsWindow(h) != 0 {
@@ -665,7 +748,7 @@ impl Drop for Ui {
     }
 }
 impl Ui {
-    fn controls(&self) -> [HWND; 21] {
+    fn first_row(&self) -> [HWND; 7] {
         [
             self.back,
             self.forward,
@@ -673,22 +756,60 @@ impl Ui {
             self.drive,
             self.path,
             self.go,
-            self.open,
-            self.copy,
-            self.copy_name,
-            self.show_explorer,
-            self.detail_status,
-            self.pinbox,
-            self.pinhere,
-            self.pinopen,
-            self.pinremove,
-            self.pinlabel,
-            self.sortbox,
-            self.direction,
             self.search,
+        ]
+    }
+    fn second_row(&self) -> [HWND; 7] {
+        [
+            self.open,
+            self.show_explorer,
+            self.copy,
+            self.sort_button,
+            self.direction,
+            self.refresh_button,
+            self.favorites_button,
+        ]
+    }
+    fn controls(&self) -> [HWND; 16] {
+        [
+            self.back,
+            self.forward,
+            self.up,
+            self.drive,
+            self.path,
+            self.go,
+            self.search,
+            self.open,
+            self.show_explorer,
+            self.copy,
+            self.sort_button,
+            self.direction,
+            self.refresh_button,
+            self.favorites_button,
             self.list,
             self.status,
         ]
+    }
+    fn set_dpi_images(&mut self, dpi: u32) {
+        if self.images_dpi == dpi {
+            return;
+        }
+        self.images_dpi = dpi;
+        if let Ok(images) = visual::SmallImages::new(dpi) {
+            unsafe {
+                SendMessageW(
+                    self.list,
+                    LVM_SETIMAGELIST,
+                    LVSIL_SMALL as usize,
+                    images.handle(),
+                );
+            }
+            if unsafe { SendMessageW(self.list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0) }
+                == images.handle()
+            {
+                self.images = Some(images);
+            }
+        }
     }
     fn set_dpi_font(&mut self, dpi: u32) {
         if self.font_dpi == dpi {
@@ -703,7 +824,8 @@ impl Ui {
                 SendMessageW(h, WM_SETFONT, font as usize, 1);
             }
             SendMessageW(self.header, WM_SETFONT, font as usize, 1);
-            for combo in [self.drive, self.sortbox, self.pinbox] {
+            {
+                let combo = self.drive;
                 let height = (22 * dpi / 96) as isize;
                 SendMessageW(combo, CB_SETITEMHEIGHT, usize::MAX, height);
                 SendMessageW(combo, CB_SETITEMHEIGHT, 0, height);
@@ -721,16 +843,11 @@ impl Ui {
             if GetClientRect(self.root, &mut r) == 0 {
                 return;
             }
-            let dpi = GetDpiForWindow(self.root).clamp(96, 768) as i32;
-            self.set_dpi_font(dpi as u32);
-            let u = |n: i32| n * dpi / 96;
-            let width = r.right;
-            let height = r.bottom;
-            let put = |h, x, y, w: i32, hh: i32| {
-                MoveWindow(h, x, y, w.max(1), hh.max(1), 1);
-            };
-            let wide_toolbar = width >= u(760);
-            let too_small = width < u(620) || height < u(if wide_toolbar { 270 } else { 304 });
+            let dpi = GetDpiForWindow(self.root).clamp(96, 768);
+            self.set_dpi_font(dpi);
+            self.set_dpi_images(dpi);
+            let layout = fm_layout(r.right, r.bottom, dpi);
+            let too_small = layout.is_none();
             if too_small != self.small {
                 self.small = too_small;
                 for h in self.controls() {
@@ -739,65 +856,58 @@ impl Ui {
                     }
                 }
             }
-            if too_small {
-                put(self.status, u(8), u(8), width - u(16), height - u(16));
-                self.message("Enlarge this window to display the file browser.");
+            let Some(l) = layout else {
+                MoveWindow(
+                    self.status,
+                    8,
+                    8,
+                    (r.right - 16).max(1),
+                    (r.bottom - 16).max(1),
+                    1,
+                );
+                self.message("Enlarge this window to display files.");
                 return;
+            };
+            let place = |h: HWND, b: BoxRect| {
+                MoveWindow(h, b.x, b.y, b.w.max(1), b.h.max(1), 1);
+            };
+            for (h, b) in self.first_row().into_iter().zip(l.first) {
+                if h == self.drive {
+                    MoveWindow(h, b.x, b.y, b.w, 220 * dpi as i32 / 96, 1);
+                } else {
+                    place(h, b);
+                }
             }
-            self.status(self.list_error);
-            put(self.back, u(8), u(8), u(57), u(27));
-            put(self.forward, u(70), u(8), u(69), u(27));
-            put(self.up, u(144), u(8), u(69), u(27));
-            put(self.drive, u(218), u(8), u(66), u(220));
-            put(self.path, u(289), u(8), width - u(354), u(27));
-            put(self.go, width - u(60), u(8), u(52), u(27));
-            put(self.open, u(8), u(42), u(58), u(27));
-            put(self.copy, u(71), u(42), u(80), u(27));
-            put(self.copy_name, u(156), u(42), u(86), u(27));
-            put(self.show_explorer, u(247), u(42), u(125), u(27));
-            put(self.sortbox, u(377), u(42), u(106), u(145));
-            put(self.direction, u(488), u(42), u(79), u(27));
-            if wide_toolbar {
-                put(self.search, u(572), u(42), width - u(580), u(27));
-            } else {
-                put(self.search, u(8), u(110), width - u(16), u(27));
+            for (h, b) in self.second_row().into_iter().zip(l.second) {
+                place(h, b);
             }
-            put(self.pinlabel, u(12), u(78), u(94), u(25));
-            put(self.pinbox, u(108), u(76), width - u(365), u(220));
-            put(self.pinopen, width - u(252), u(76), u(80), u(27));
-            put(self.pinhere, width - u(167), u(76), u(77), u(27));
-            put(self.pinremove, width - u(85), u(76), u(77), u(27));
-            SendMessageW(
-                self.pinbox,
-                CB_SETDROPPEDWIDTH,
-                (width - u(124)).max(u(255)) as usize,
-                0,
+            SetWindowTextW(
+                self.show_explorer,
+                w(if l.compact {
+                    "Reveal"
+                } else {
+                    "Show in Explorer"
+                })
+                .as_ptr(),
             );
-            let extra = if wide_toolbar { 0 } else { 34 };
-            put(
-                self.list,
-                u(8),
-                u(109 + extra),
-                width - u(16),
-                height - u(165 + extra),
+            SetWindowTextW(
+                self.copy,
+                w(if l.compact { "Copy" } else { "Copy ▾" }).as_ptr(),
             );
-            put(self.status, u(10), height - u(51), width - u(20), u(23));
-            put(
-                self.detail_status,
-                u(10),
-                height - u(26),
-                width - u(20),
-                u(22),
+            SetWindowTextW(
+                self.sort_button,
+                w(if l.compact { "Sort" } else { "Sort ▾" }).as_ptr(),
             );
-            let total = (width - u(38)).max(u(400));
-            let size = u(96);
-            let modified = u(150);
-            for (col, cx) in [((total - size - modified).max(u(140))), size, modified]
-                .into_iter()
-                .enumerate()
-            {
+            SetWindowTextW(
+                self.favorites_button,
+                w(if l.compact { "Pins" } else { "Favorites ▾" }).as_ptr(),
+            );
+            place(self.list, l.list);
+            place(self.status, l.status);
+            for (col, cx) in l.columns.into_iter().enumerate() {
                 SendMessageW(self.list, LVM_SETCOLUMNWIDTH, col, cx as isize);
             }
+            self.status(self.list_error);
         }
     }
     fn message(&self, s: &str) {
@@ -849,74 +959,50 @@ impl Ui {
         Ok(())
     }
 
-    fn pin_index(&self) -> Option<PinRow> {
-        let idx = unsafe { SendMessageW(self.pinbox, CB_GETCURSEL, 0, 0) };
-        usize::try_from(idx)
-            .ok()
-            .and_then(|i| pin_row(i, self.saved.len(), self.pins.paths().len()))
-    }
-    fn pin_buttons(&self) {
-        let selected = self.pin_index();
-        unsafe {
-            EnableWindow(self.pinopen, selected.is_some() as i32);
-            // Immutable saved favorites are only editable in the user's TOML.
-            EnableWindow(
-                self.pinremove,
-                matches!(selected, Some(PinRow::Session(_))) as i32,
-            );
+    fn copy_menu(&self) -> io::Result<()> {
+        let m = Popup::new()?;
+        let enabled = self.selected_index().is_some();
+        m.item(1, "Copy path (Ctrl+C)", enabled, false)?;
+        m.item(2, "Copy name (Ctrl+Shift+C)", enabled, false)?;
+        match m.select(self.root, self.copy)? {
+            Some(1) => self.copy(),
+            Some(2) => self.copy_name(),
+            _ => Ok(()),
         }
     }
-    fn refresh_pins(&mut self, preferred: Option<usize>) -> io::Result<()> {
-        let names: Vec<_> = self
-            .saved
-            .iter()
-            .map(|f| {
-                let path = label(f.path.as_os_str());
-                match f.label.as_ref() {
-                    Some(name) => format!("[saved] {name} — {path}"),
-                    None => format!("[saved] {path}"),
-                }
-            })
-            .chain(
-                self.pins
-                    .paths()
-                    .iter()
-                    .map(|p| format!("[session] {}", label(p.as_os_str()))),
-            )
-            .collect();
-        if let Err(e) = fill_combo(self.pinbox, &names) {
-            unsafe {
-                SendMessageW(self.pinbox, CB_RESETCONTENT, 0, 0);
-            }
-            self.pin_buttons();
-            return Err(e);
+    fn sort_menu(&mut self) -> io::Result<()> {
+        let m = Popup::new()?;
+        for (i, k, title) in [
+            (1, SortKey::Name, "Name"),
+            (2, SortKey::Size, "Size"),
+            (3, SortKey::Modified, "Modified UTC"),
+        ] {
+            m.item(i, title, true, self.sort.key == k)?;
         }
-        let i = preferred
-            .filter(|i| *i < names.len())
-            .or_else(|| (!names.is_empty()).then_some(0));
-        unsafe {
-            SendMessageW(self.pinbox, CB_SETCURSEL, i.unwrap_or(usize::MAX), 0);
+        let k = match m.select(self.root, self.sort_button)? {
+            Some(1) => SortKey::Name,
+            Some(2) => SortKey::Size,
+            Some(3) => SortKey::Modified,
+            _ => return Ok(()),
+        };
+        if self.sort.key != k {
+            self.sort = Sort {
+                key: k,
+                descending: false,
+            };
+            self.resort();
         }
-        self.pin_buttons();
         Ok(())
     }
     fn pin_here(&mut self) -> io::Result<()> {
         if !contextual(guard_local(&self.cwd), "Cannot pin directory")?.is_dir() {
             return Err(err("Cannot pin: current directory no longer exists."));
         }
-        if let Some(i) = self.saved.iter().position(|f| f.path == self.cwd) {
-            self.refresh_pins(Some(i))?;
+        if self.saved.iter().any(|f| f.path == self.cwd) {
             self.message("Already in saved favorites (read-only).");
             return Ok(());
         }
         let result = self.pins.add(self.cwd.clone());
-        let preferred = self
-            .pins
-            .paths()
-            .iter()
-            .position(|p| p == &self.cwd)
-            .map(|i| self.saved.len() + i);
-        self.refresh_pins(preferred)?;
         self.message(match result {
             PinResult::Added => "Pinned for this session only.",
             PinResult::Duplicate => "Current folder is already pinned.",
@@ -924,33 +1010,68 @@ impl Ui {
         });
         Ok(())
     }
-    fn pin_open(&mut self) -> io::Result<()> {
-        let idx = self
-            .pin_index()
-            .ok_or_else(|| err("Select a favorite or pin first."))?;
-        let path = match idx {
-            PinRow::Saved(i) => self.saved[i].path.clone(),
-            PinRow::Session(i) => self.pins.paths()[i].clone(),
-        };
-        // Every configured/session path is revalidated on activation.
-        contextual(self.enter(path), "Cannot open favorite/pin")
+    fn favorites_menu(&mut self) -> io::Result<()> {
+        let m = Popup::new()?;
+        m.item(1, "Pin current folder (session)", true, false)?;
+        if !self.saved.is_empty() || !self.pins.paths().is_empty() {
+            m.divider()?;
+        }
+        for (i, f) in self.saved.iter().enumerate() {
+            let name = f
+                .label
+                .as_deref()
+                .map(|s| s.replace('&', "&&"))
+                .unwrap_or_default();
+            m.item(
+                100 + i,
+                &format!("Saved {} · {} {}", i + 1, name, menu_path(&f.path)),
+                true,
+                false,
+            )?;
+        }
+        for (i, p) in self.pins.paths().iter().enumerate() {
+            m.item(
+                100 + self.saved.len() + i,
+                &format!("Session {} · {}", i + 1, menu_path(p)),
+                true,
+                false,
+            )?;
+        }
+        if !self.pins.paths().is_empty() {
+            m.divider()?;
+            for (i, p) in self.pins.paths().iter().enumerate() {
+                m.item(
+                    1000 + i,
+                    &format!("Remove session {} · {}", i + 1, menu_path(p)),
+                    true,
+                    false,
+                )?;
+            }
+        }
+        match m.select(self.root, self.favorites_button)? {
+            Some(1) => self.pin_here(),
+            Some(id) if (100..1000).contains(&id) => {
+                let row = pin_row(id - 100, self.saved.len(), self.pins.paths().len())
+                    .ok_or_else(|| err("Favorite no longer available."))?;
+                let path = match row {
+                    PinRow::Saved(i) => self.saved[i].path.clone(),
+                    PinRow::Session(i) => self.pins.paths()[i].clone(),
+                };
+                contextual(self.enter(path), "Cannot open favorite/pin")
+            }
+            Some(id) if id >= 1000 => {
+                if self.pins.remove(id - 1000) {
+                    self.message("Session pin removed. No files changed.");
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
-    fn pin_remove(&mut self) -> io::Result<()> {
-        let idx =
-            match self.pin_index() {
-                Some(PinRow::Session(i)) => i,
-                Some(PinRow::Saved(_)) => return Err(err(
-                    "Saved favorites are read-only; edit the TOML and restart the file browser.",
-                )),
-                None => return Err(err("Select a session pin first.")),
-            };
-        self.pins.remove(idx);
-        let next = self.saved.len() + idx.min(self.pins.paths().len().saturating_sub(1));
-        self.refresh_pins(Some(next))?;
-        self.message("Session pin removed. No files changed.");
-        Ok(())
+    fn reload(&mut self) -> io::Result<()> {
+        self.reload_drives()
+            .and_then(|_| self.enter(self.cwd.clone()))
     }
-
     fn selected_row(&self) -> Option<usize> {
         let idx = unsafe {
             SendMessageW(
@@ -1008,19 +1129,6 @@ impl Ui {
         });
         self.status(self.list_error);
     }
-    fn update_detail_status(&self) {
-        let selected = self.selected_index();
-        let text = match (selected, self.selected_details) {
-            (None, _) => {
-                "Select an entry for exact size · UTC modified time · R=read-only H=hidden".into()
-            }
-            (Some(i), Some((j, d))) if i == j => selected_status(d),
-            _ => "Selection metadata unavailable".into(),
-        };
-        unsafe {
-            SetWindowTextW(self.detail_status, w(&text).as_ptr());
-        }
-    }
     fn clear_filter(&mut self) -> io::Result<()> {
         let current = read_text(self.search, 256)?;
         if current.is_empty() {
@@ -1041,28 +1149,33 @@ impl Ui {
         Ok(())
     }
     fn status(&self, allocation_error: bool) {
+        if let (Some(i), Some((j, d))) = (self.selected_index(), self.selected_details) {
+            if i == j {
+                self.message(&selected_status(d));
+                return;
+            }
+        }
         let n = self.visible.len();
         let bytes = size_text(bytes_in_view(&self.entries, &self.visible));
         self.message(&format!(
-            "{n} / {} entries{}{}{} | files: {bytes}",
+            "{n} / {} entries · {bytes}{}{}{}",
             self.entries.len(),
             if self.capped {
-                " | first 4096 only"
+                " · first 4096 only"
             } else {
                 ""
             },
             if self.skipped > 0 {
-                " | unavailable entries"
+                " · unavailable entries"
             } else {
                 ""
             },
             if allocation_error {
-                " | list control full"
+                " · list unavailable"
             } else {
                 ""
             }
         ));
-        self.update_detail_status();
     }
     fn refresh(&mut self) {
         let q = read_text(self.search, 256).unwrap_or_default();
@@ -1081,7 +1194,12 @@ impl Ui {
         if !allocation_error {
             for i in filtered {
                 let row = self.visible.len();
-                if !append_report_row(self.list, row, view_cells(&self.entries[i])) {
+                if !append_report_row(
+                    self.list,
+                    row,
+                    view_cells(&self.entries[i]),
+                    entry_icon(self.entries[i].kind),
+                ) {
                     allocation_error = true;
                     break;
                 }
@@ -1168,14 +1286,6 @@ impl Ui {
         }
         self.refresh();
     }
-    fn select_sort(&mut self) {
-        self.sort.key = match unsafe { SendMessageW(self.sortbox, CB_GETCURSEL, 0, 0) } {
-            1 => SortKey::Size,
-            2 => SortKey::Modified,
-            _ => SortKey::Name,
-        };
-        self.resort();
-    }
     fn selected_entry(&self) -> io::Result<&Entry> {
         let item = self
             .selected_index()
@@ -1254,7 +1364,8 @@ impl Ui {
         if h == self.search {
             return (Focus::Filter, h);
         }
-        for combo in [self.drive, self.sortbox, self.pinbox] {
+        {
+            let combo = self.drive;
             let mut info: COMBOBOXINFO = unsafe { std::mem::zeroed() };
             info.cbSize = std::mem::size_of_val(&info) as u32;
             let own = h == combo
@@ -1281,12 +1392,11 @@ impl Ui {
             self.go,
             self.open,
             self.copy,
-            self.copy_name,
             self.show_explorer,
+            self.sort_button,
             self.direction,
-            self.pinopen,
-            self.pinhere,
-            self.pinremove,
+            self.refresh_button,
+            self.favorites_button,
         ]
         .contains(&h)
         {
@@ -1302,17 +1412,14 @@ impl Ui {
             self.drive,
             self.path,
             self.go,
-            self.open,
-            self.copy,
-            self.copy_name,
-            self.show_explorer,
-            self.sortbox,
-            self.direction,
             self.search,
-            self.pinbox,
-            self.pinopen,
-            self.pinhere,
-            self.pinremove,
+            self.open,
+            self.show_explorer,
+            self.copy,
+            self.sort_button,
+            self.direction,
+            self.refresh_button,
+            self.favorites_button,
             self.list,
         ];
         let mut i =
@@ -1407,9 +1514,7 @@ impl Ui {
             Shortcut::CopyPath => self.copy(),
             Shortcut::CopyName => self.copy_name(),
             Shortcut::ClearFilter => self.clear_filter(),
-            Shortcut::Refresh => self
-                .reload_drives()
-                .and_then(|_| self.enter(self.cwd.clone())),
+            Shortcut::Refresh => self.reload(),
             Shortcut::ClickButton => {
                 unsafe {
                     if IsWindowEnabled(owner) != 0 {
@@ -1430,10 +1535,7 @@ impl Ui {
             FORWARD if h == self.forward && n == 0 => self.travel(Travel::Forward),
             GO if h == self.go && n == 0 => self.go_address(),
             DRIVE if h == self.drive && n == CBN_SELENDOK as usize => self.select_drive(),
-            SORT if h == self.sortbox && n == CBN_SELENDOK as usize => {
-                self.select_sort();
-                Ok(())
-            }
+            SORT if h == self.sort_button && n == 0 => self.sort_menu(),
             DIRECTION if h == self.direction && n == 0 => {
                 self.sort.descending = !self.sort.descending;
                 self.resort();
@@ -1441,20 +1543,10 @@ impl Ui {
             }
             UP if h == self.up && n == 0 => self.up(),
             OPEN if h == self.open && n == 0 => self.activate(),
-            COPY if h == self.copy && n == 0 => self.copy(),
-            COPY_NAME if h == self.copy_name && n == 0 => self.copy_name(),
+            COPY if h == self.copy && n == 0 => self.copy_menu(),
             SHOW_EXPLORER if h == self.show_explorer && n == 0 => self.reveal(),
-            PIN_HERE if h == self.pinhere && n == 0 => self.pin_here(),
-            PIN_OPEN if h == self.pinopen && n == 0 => self.pin_open(),
-            PIN_REMOVE if h == self.pinremove && n == 0 => self.pin_remove(),
-            PINS if h == self.pinbox
-                && (n == CBN_SELCHANGE as usize
-                    || n == CBN_SELENDOK as usize
-                    || n == CBN_SELENDCANCEL as usize) =>
-            {
-                self.pin_buttons();
-                Ok(())
-            }
+            REFRESH_BUTTON if h == self.refresh_button && n == 0 => self.reload(),
+            PINS if h == self.favorites_button && n == 0 => self.favorites_menu(),
             SEARCH if h == self.search && n == EN_CHANGE as usize => {
                 self.refresh();
                 Ok(())
@@ -1573,15 +1665,15 @@ pub fn run(
         "SysListView32",
         "",
         LIST,
-        WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         0,
         instance,
     )?;
     let header = init_report(list)?;
     let mut ui = Ui {
         root,
-        back: child(root, "BUTTON", "Back", BACK, WS_TABSTOP, 0, instance)?,
-        forward: child(root, "BUTTON", "Forward", FORWARD, WS_TABSTOP, 0, instance)?,
+        back: child(root, "BUTTON", "←", BACK, WS_TABSTOP, 0, instance)?,
+        forward: child(root, "BUTTON", "→", FORWARD, WS_TABSTOP, 0, instance)?,
         drive: child(
             root,
             "COMBOBOX",
@@ -1596,15 +1688,13 @@ pub fn run(
             instance,
         )?,
         go: child(root, "BUTTON", "Go", GO, WS_TABSTOP, 0, instance)?,
-        sortbox: child(
+        sort_button: child(root, "BUTTON", "Sort", SORT, WS_TABSTOP, 0, instance)?,
+        refresh_button: child(
             root,
-            "COMBOBOX",
-            "",
-            SORT,
-            WS_TABSTOP
-                | CBS_DROPDOWNLIST as u32
-                | CBS_OWNERDRAWFIXED as u32
-                | CBS_HASSTRINGS as u32,
+            "BUTTON",
+            "Refresh",
+            REFRESH_BUTTON,
+            WS_TABSTOP,
             0,
             instance,
         )?,
@@ -1621,18 +1711,9 @@ pub fn run(
         drives: Vec::new(),
         history: History::default(),
         sort: Sort::default(),
-        up: child(root, "BUTTON", "Parent", UP, WS_TABSTOP, 0, instance)?,
+        up: child(root, "BUTTON", "↑", UP, WS_TABSTOP, 0, instance)?,
         open: child(root, "BUTTON", "Open", OPEN, WS_TABSTOP, 0, instance)?,
-        copy: child(root, "BUTTON", "Copy path", COPY, WS_TABSTOP, 0, instance)?,
-        copy_name: child(
-            root,
-            "BUTTON",
-            "Copy name",
-            COPY_NAME,
-            WS_TABSTOP,
-            0,
-            instance,
-        )?,
+        copy: child(root, "BUTTON", "Copy", COPY, WS_TABSTOP, 0, instance)?,
         show_explorer: child(
             root,
             "BUTTON",
@@ -1642,43 +1723,8 @@ pub fn run(
             0,
             instance,
         )?,
-        detail_status: child(root, "STATIC", "", 122, 0x80, 0, instance)?,
         selected_details: None,
-        pinbox: child(
-            root,
-            "COMBOBOX",
-            "",
-            PINS,
-            WS_TABSTOP
-                | WS_VSCROLL
-                | CBS_DROPDOWNLIST as u32
-                | CBS_OWNERDRAWFIXED as u32
-                | CBS_HASSTRINGS as u32,
-            0,
-            instance,
-        )?,
-        pinhere: child(
-            root, "BUTTON", "Pin here", PIN_HERE, WS_TABSTOP, 0, instance,
-        )?,
-        pinopen: child(
-            root, "BUTTON", "Open pin", PIN_OPEN, WS_TABSTOP, 0, instance,
-        )?,
-        pinremove: child(
-            root, "BUTTON", "Remove", PIN_REMOVE, WS_TABSTOP, 0, instance,
-        )?,
-        pinlabel: child(
-            root,
-            "STATIC",
-            if saved.is_empty() {
-                "Session pins"
-            } else {
-                "Favorites/pins"
-            },
-            120,
-            0x80,
-            0,
-            instance,
-        )?,
+        favorites_button: child(root, "BUTTON", "Favorites", PINS, WS_TABSTOP, 0, instance)?,
         pins: Pins::default(),
         saved,
         search: child(
@@ -1700,7 +1746,7 @@ pub fn run(
             WS_EX_CLIENTEDGE,
             instance,
         )?,
-        status: child(root, "STATIC", "", 107, 0x80, 0, instance)?,
+        status: child(root, "STATIC", "", 107, 0x4080, 0, instance)?,
         cwd: PathBuf::new(),
         entries: Vec::new(),
         visible: Vec::new(),
@@ -1708,15 +1754,12 @@ pub fn run(
         skipped: 0,
         font: null_mut(),
         font_dpi: 0,
+        images: None,
+        images_dpi: 0,
         small: false,
         list_error: false,
     };
-    fill_combo(
-        ui.sortbox,
-        &["Name".into(), "Size".into(), "Modified".into()],
-    )?;
     unsafe {
-        SendMessageW(ui.sortbox, CB_SETCURSEL, 0, 0);
         SendMessageW(ui.path, 0x00c5, MAX_PATH_CHARS, 0);
         SendMessageW(ui.search, 0x00c5, 256, 0);
         SendMessageW(
@@ -1727,7 +1770,6 @@ pub fn run(
         );
     }
     ui.reload_drives()?;
-    ui.refresh_pins(None)?;
     ui.enter(first)?;
     ui.layout();
     unsafe {
@@ -1771,14 +1813,6 @@ pub fn run(
             if m.lParam as usize == list_epoch() {
                 if let Some(sort) = sort_from_column(ui.sort, m.wParam as i32) {
                     ui.sort = sort;
-                    let col = match ui.sort.key {
-                        SortKey::Name => 0,
-                        SortKey::Size => 1,
-                        SortKey::Modified => 2,
-                    };
-                    unsafe {
-                        SendMessageW(ui.sortbox, CB_SETCURSEL, col, 0);
-                    }
                     ui.resort();
                 }
             }

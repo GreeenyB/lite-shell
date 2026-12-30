@@ -66,7 +66,7 @@ pub enum Density {
     Normal,
     Tall,
 }
-/// Geometry of the visible dock, independent of any AppBar reservation.
+/// Geometry of the visible dock, independent of the guarded replacement work area.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockLayout {
@@ -83,7 +83,7 @@ pub enum WindowStyle {
     Labels,
 }
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.6.0 default configuration\n",
+    "# lite-shell 0.7.0 default configuration\n",
     "theme = \"dark\"\n",
     "edge = \"bottom\"\n",
     "glass = true\n",
@@ -94,7 +94,7 @@ pub const DEFAULT_CONFIG_TOML: &str = concat!(
     "quick_launch = false\n",
     "# Optional status feature; no system status calls while disabled.\n",
     "status = false\n",
-    "hide_secondary = false\n",
+    "# v0.7 replacement is primary-only; keep false.\nhide_secondary = false\n",
     "# Pins are empty by default; append [[pins]] tables to define trusted executables.\n",
     "[modules]\n",
     "bar = true\n",

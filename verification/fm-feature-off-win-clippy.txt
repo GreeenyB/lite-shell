@@ -1,3 +1,4 @@
 $ cargo clippy --locked --offline -p shell-fm --no-default-features --features fm --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-   Compiling shell-fm v0.6.0 (<project>/crates/shell-fm)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.45s
+    Checking shell-platform v0.7.0 (<project>/crates/shell-platform)
+    Checking shell-fm v0.7.0 (<project>/crates/shell-fm)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.26s

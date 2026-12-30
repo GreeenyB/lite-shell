@@ -1,11 +1,13 @@
 $ cargo test --locked --offline --workspace --all-features --target x86_64-pc-windows-gnu --no-run
-   Compiling shell-bar v0.6.0 (<project>/crates/shell-bar)
-   Compiling shell-app v0.6.0 (<project>/crates/shell-app)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s
-  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-app/7e63caeef5221bd8/out/lite_shell-7e63caeef5221bd8.exe)
-  Executable tests/config_cli.rs (target/x86_64-pc-windows-gnu/debug/build/shell-app/9eb90bd2d7f97e7d/out/config_cli-9eb90bd2d7f97e7d.exe)
-  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-bar/ee8730164d3610ab/out/shell_bar-ee8730164d3610ab.exe)
-  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-core/8b791efd637640ad/out/shell_core-8b791efd637640ad.exe)
-  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/29bac9053829f325/out/shell_fm-29bac9053829f325.exe)
-  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/f50bc6fe01b22296/out/lite_fm-f50bc6fe01b22296.exe)
-  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-platform/fb62f78fd35a62d4/out/shell_platform-fb62f78fd35a62d4.exe)
+   Compiling shell-platform v0.7.0 (<project>/crates/shell-platform)
+   Compiling shell-bar v0.7.0 (<project>/crates/shell-bar)
+   Compiling shell-fm v0.7.0 (<project>/crates/shell-fm)
+   Compiling shell-app v0.7.0 (<project>/crates/shell-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-app/ebfbde7e2bb45238/out/lite_shell-ebfbde7e2bb45238.exe)
+  Executable tests/config_cli.rs (target/x86_64-pc-windows-gnu/debug/build/shell-app/ec5eb2fd0e0608f0/out/config_cli-ec5eb2fd0e0608f0.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-bar/0513535b288dbbca/out/shell_bar-0513535b288dbbca.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-core/3a962d3b3b772123/out/shell_core-3a962d3b3b772123.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/c12c6a11c1f8e881/out/shell_fm-c12c6a11c1f8e881.exe)
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/shell-fm/d9b1ddf90447c6f1/out/lite_fm-d9b1ddf90447c6f1.exe)
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/shell-platform/92cd51506d77018d/out/shell_platform-92cd51506d77018d.exe)

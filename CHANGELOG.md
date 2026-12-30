@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Replace stacked AppBar reservation with guarded primary-monitor work-area transaction; exact physical snapshot/readback, bounded session recovery record and conservative restore without persistent system profile writes.
+- Refine icon-first dock: tighter glyph controls, reduced tint, rounded clip, hover/running markers, resource icons and generic window fallback, compact status and clock.
+- FM: neutral unselected rows, direct-parent native header handling, owned folder/file glyphs, compact two-row controls, one-line status.
+- Read-only work-area measurement helper and Windows visual/restore QA checklist. Build and portable validation are recorded separately; Windows runtime and RAM v0.7 are pending.
+
 ## 0.6.0
 
 - Default dock now bottom-centered, floating, icon-oriented, with strict glass/layout/window_style settings and full/top/label fallback.

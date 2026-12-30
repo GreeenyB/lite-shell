@@ -9,10 +9,10 @@
 //! - The process-monitor HANDLE is opened with query + synchronize rights,
 //!   never with write/terminate/VM rights. The GUARD protocol allows no HWNDs
 //!   from the command line. Do not replace the parent handle with PID polling.
-//! - The AppBar HWND belongs to our UI thread. The bar must drop this
-//!   reservation before destroying its HWND. Session settings remain untouched.
-use crate::edges::{initial_bounds, negotiated_bounds, owner_matches};
-use crate::policy::{allows_class, handshake_tag, parse_handshake, valid_ready, MAX_TRAYS};
+//! - Only the authenticated recovery transaction may set the transient
+//!   primary work area. No AppBar, persistent profile flag or registry write.
+use crate::edges::owner_matches;
+use crate::policy::{allows_class, handshake_tag, parse_handshake, valid_ready};
 use crate::topology::{canonical, Monitor, MAX_MONITORS};
 use std::{
     ffi::{c_void, OsString},
@@ -32,7 +32,7 @@ use windows_sys::Win32::{
     System::{
         Console::*, Pipes::PeekNamedPipe, SystemInformation::GetWindowsDirectoryW, Threading::*,
     },
-    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -150,7 +150,7 @@ pub fn is_local_drive_letter(letter: u8) -> bool {
     matches!(unsafe { GetDriveTypeW(path.as_ptr()) }, 2 | 3 | 5 | 6) // removable, fixed, optical, RAM
 }
 /// The physical layout at the time replacement is armed. Ignore rcWork (our
-/// own AppBar changes it) and DPI metrics. EnumDisplayMonitors is synchronous;
+/// own transient reservation changes it) and DPI metrics. EnumDisplayMonitors is synchronous;
 /// the callback captures only monitor device, physical rectangle and primary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayTopology(Vec<Monitor>);
@@ -477,22 +477,86 @@ fn restore_windows(items: &[Tray]) -> io::Result<()> {
     }
     error.map_or(Ok(()), Err)
 }
+
+#[path = "recovery.rs"]
+mod recovery;
+use recovery::{Journal, Record};
+
+fn require_pm_v2() -> io::Result<()> {
+    let target = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+    if unsafe { AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), target) } == 0 {
+        unsafe {
+            SetProcessDpiAwarenessContext(target);
+        }
+    }
+    if unsafe { AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), target) } == 0 {
+        return Err(problem(
+            "physical work area requires per-monitor-v2 DPI awareness",
+        ));
+    }
+    Ok(())
+}
 struct Undo<'a> {
-    list: Vec<Tray>,
+    journal: Option<Journal>,
+    touched: bool,
     ack: &'a Kernel,
+}
+impl Undo<'_> {
+    fn record(&self) -> &Record {
+        &self.journal.as_ref().expect("armed journal").record
+    }
 }
 impl Drop for Undo<'_> {
     fn drop(&mut self) {
-        if restore_windows(&self.list).is_ok() {
-            unsafe {
-                SetEvent(self.ack.0);
+        if let Some(j) = self.journal.take() {
+            let result = if self.touched {
+                j.restore()
+            } else {
+                j.discard_unapplied()
+            };
+            if result.is_ok() {
+                unsafe {
+                    SetEvent(self.ack.0);
+                }
+            } else if let Err(e) = result {
+                let _ = writeln!(io::stderr().lock(), "Recovery not confirmed: {e}");
             }
         }
     }
 }
 
-/// The helper authenticates its parent, derives targets from Explorer, and accepts
-/// a fixed 5-byte handshake on a private pipe, never arbitrary HWNDs or paths.
+fn reply_error(writer: &mut impl Write, error: &io::Error) {
+    let msg = error.to_string();
+    let n = msg.len().min(512);
+    let _ = writer.write_all(b"E");
+    let _ = writer.write_all(&(n as u16).to_le_bytes());
+    let _ = writer.write_all(&msg.as_bytes()[..n]);
+    let _ = writer.flush();
+}
+fn read_status<R: AsRawHandle + Read>(r: &mut R, expected: u8, until: Instant) -> io::Result<()> {
+    let mut tag = [0];
+    read_by(r, &mut tag, until)?;
+    if tag == [expected] {
+        return Ok(());
+    }
+    if tag == *b"E" {
+        let mut n = [0; 2];
+        read_by(r, &mut n, until)?;
+        let n = u16::from_le_bytes(n) as usize;
+        if n > 512 {
+            return Err(problem("invalid watchdog diagnostic"));
+        }
+        let mut msg = vec![0; n];
+        read_by(r, &mut msg, until)?;
+        return Err(io::Error::other(format!(
+            "watchdog: {}",
+            String::from_utf8_lossy(&msg)
+        )));
+    }
+    Err(problem("invalid watchdog status"))
+}
+/// Authenticated guard owns recovery journal and the only normal SETWORKAREA
+/// path. Parent receives a READY snapshot before allowing the guard to mutate.
 pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     verify_parent_id(parent_pid)?;
     let parent = Kernel::new(unsafe {
@@ -501,7 +565,8 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     if image(parent.0)? != image(unsafe { GetCurrentProcess() })? {
         return Err(problem("unexpected watchdog parent image"));
     }
-    let _lease = Kernel::new(unsafe { OpenMutexW(SYNC, 0, wide(SINGLE).as_ptr()) })?;
+    let name = wide(SINGLE);
+    let _lease = Kernel::new(unsafe { OpenMutexW(SYNC, 0, name.as_ptr()) })?;
     let stop = open_event(STOP, SYNC)?;
     let name = wide(ACK);
     unsafe {
@@ -511,11 +576,8 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let ack = Kernel::new(raw)?;
     if existed {
-        return Err(problem(
-            "prior recovery confirmation is still in use; retry shortly",
-        ));
+        return Err(problem("previous recovery confirmation is still in use"));
     }
-
     let mut input = io::stdin();
     let mut writer = io::stdout();
     if unsafe { GetFileType(input.as_raw_handle() as _) } != 3
@@ -523,27 +585,52 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     {
         return Err(problem("private pipes required"));
     }
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(8);
     let mut hello = [0; 4];
     read_by(&mut input, &mut hello, deadline)?;
-    let hide_secondary = parse_handshake(&hello).ok_or_else(|| problem("bad handshake"))?;
-    // Request per-monitor awareness as the bar does; snapshots are compared
-    // only in the same process so they never mix coordinate spaces.
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if parse_handshake(&hello) != Some(false) {
+        return Err(problem("primary-only watchdog protocol required"));
     }
-    let topology = DisplayTopology::capture()?;
-    let items = trays(true, hide_secondary);
-    if !valid_ready(hide_secondary, items.iter().map(Tray::is_primary)) {
-        return Err(problem(
-            "no visible primary Explorer taskbar or unsupported monitor count",
-        ));
+    let mut request = [0u8; 5];
+    read_by(&mut input, &mut request, deadline)?;
+    let bottom = match request[0] {
+        0 => false,
+        1 => true,
+        _ => return Err(problem("invalid dock edge")),
+    };
+    let height = i32::from_le_bytes(request[1..5].try_into().unwrap());
+    if !(1..=512).contains(&height) {
+        return Err(problem("invalid dock reservation height"));
     }
-    writer.write_all(&[b'R', items.len() as u8])?;
-    for t in &items {
-        writer.write_all(&(t.hw as i64).to_le_bytes())?;
-        writer.write_all(&t.owner.to_le_bytes())?;
-    }
+    let preflight = (|| -> io::Result<(Tray, Journal)> {
+        require_pm_v2()?;
+        let topology = DisplayTopology::capture()?;
+        let items = trays(true, false);
+        if !valid_ready(false, items.iter().map(Tray::is_primary)) || items.len() != 1 {
+            return Err(problem(
+                "one visible authenticated primary Explorer tray required",
+            ));
+        }
+        let t = items[0];
+        let record = Record::capture(t, topology, bottom, height)?;
+        Ok((t, Journal::create(record)?))
+    })();
+    let (t, journal) = match preflight {
+        Ok(x) => x,
+        Err(e) => {
+            reply_error(&mut writer, &e);
+            return Err(e);
+        }
+    };
+    // File is durable, private, locked and bounded before parent can say GO.
+    let mut undo = Undo {
+        journal: Some(journal),
+        touched: false,
+        ack: &ack,
+    };
+    writer.write_all(b"R")?;
+    writer.write_all(&(t.hw as i64).to_le_bytes())?;
+    writer.write_all(&t.owner.to_le_bytes())?;
     writer.flush()?;
     let mut go = [0];
     read_by(&mut input, &mut go, deadline)?;
@@ -553,98 +640,83 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
                 || WaitForSingleObject(stop.0, 0) != WAIT_TIMEOUT
         }
     {
-        return Err(problem("watchdog cancelled before hide"));
+        return Err(problem("watchdog cancelled before mutation"));
     }
-    if !topology.unchanged()? {
-        return Err(problem("display topology changed before hide"));
-    }
-    // Check all original targets while still in a non-mutating state.
-    if items
-        .iter()
-        .any(|t| !t.is_live() || unsafe { IsWindowVisible(t.hw as HWND) == 0 })
-    {
-        return Err(problem("taskbar visibility changed before hide"));
-    }
-    let mut undo = Undo {
-        list: Vec::with_capacity(items.len()),
-        ack: &ack,
-    };
-    for t in items {
-        if !t.is_live()
-            || unsafe {
-                IsWindowVisible(t.hw as HWND) == 0
-                    || WaitForSingleObject(parent.0, 0) != WAIT_TIMEOUT
-                    || WaitForSingleObject(stop.0, 0) != WAIT_TIMEOUT
-            }
-        {
-            return Err(problem(
-                "taskbar changed or replacement was cancelled during hide",
-            ));
-        }
-        undo.list.push(t);
+    let active = (|| -> io::Result<()> {
+        undo.record().verify_before_hide()?;
+        undo.touched = true; // Even an interrupted hide is now recovery-owned.
         t.show(SW_HIDE)?;
-    }
-    if !undo.list.iter().any(Tray::is_primary) {
-        return Err(problem("taskbars disappeared; refusing replacement"));
-    }
-    let until = Instant::now() + Duration::from_millis(900);
-    while undo
-        .list
-        .iter()
-        .any(|t| !t.is_live() || unsafe { IsWindowVisible(t.hw as HWND) != 0 })
-    {
-        if Instant::now() >= until {
-            return Err(problem("Explorer did not confirm hide; restoring"));
+        let until = Instant::now() + Duration::from_millis(900);
+        while !t.is_live() || unsafe { IsWindowVisible(t.hw as HWND) } != 0 {
+            if Instant::now() >= until {
+                return Err(problem("Explorer did not confirm hide; restoring"));
+            }
+            thread::sleep(Duration::from_millis(20));
         }
-        thread::sleep(Duration::from_millis(20));
-    }
-    if !topology.unchanged()? {
-        return Err(problem("display topology changed during hide"));
+        if unsafe {
+            WaitForSingleObject(parent.0, 0) != WAIT_TIMEOUT
+                || WaitForSingleObject(stop.0, 0) != WAIT_TIMEOUT
+        } {
+            return Err(problem("replacement cancelled during hide"));
+        }
+        undo.record().apply()?;
+        Ok(())
+    })();
+    if let Err(e) = active {
+        reply_error(&mut writer, &e);
+        return Err(e);
     }
     writer.write_all(b"A")?;
     writer.flush()?;
     let handles = [parent.0, stop.0];
-    let mut next_topology = Instant::now() + Duration::from_secs(1);
+    let mut next = Instant::now() + Duration::from_secs(1);
     loop {
         if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 250) } != WAIT_TIMEOUT
             || !matches!(pipe_bytes(input.as_raw_handle() as _), Ok(0))
         {
             break;
         }
-        // Never touch a newly recreated Explorer or chase newly visible
-        // trays by hiding them again. Windows may show the taskbar via a
-        // settings change while lite-shell is active; honor that too.
-        if undo.list.iter().any(|t| unsafe {
-            IsWindow(t.hw as HWND)==0 || IsWindowVisible(t.hw as HWND)!=0
-        } || pid(t.hw as HWND)!=t.owner) {
+        // Honor Explorer reappearing, never rehide it.
+        if unsafe { IsWindow(t.hw as HWND) == 0 || IsWindowVisible(t.hw as HWND) != 0 }
+            || pid(t.hw as HWND) != t.owner
+        {
             break;
         }
-        // Monitor layout changes are a fail-closed boundary even when all
-        // original HWNDs still exist. No global work-area or re-hide logic.
-        if Instant::now() >= next_topology {
-            if !matches!(topology.unchanged(), Ok(true)) {
+        if Instant::now() >= next {
+            if !undo.record().healthy() {
                 break;
             }
-            next_topology = Instant::now() + Duration::from_secs(1);
+            next = Instant::now() + Duration::from_secs(1);
         }
     }
     drop(undo);
     if unsafe { WaitForSingleObject(ack.0, 0) } == WAIT_OBJECT_0 {
         Ok(())
     } else {
-        Err(problem("restore not confirmed"))
+        Err(problem(
+            "work-area/tray recovery not confirmed; use --restore",
+        ))
     }
 }
+
 pub struct Replacement {
     child: Child,
     input: Option<ChildStdin>,
-    backup: Vec<Tray>,
-    topology: DisplayTopology,
+    record: Option<Record>,
     go: bool,
     finished: bool,
 }
 impl Replacement {
-    pub fn arm(hide_secondary: bool) -> io::Result<Self> {
+    pub fn arm(hide_secondary: bool, bottom: bool, physical_height: i32) -> io::Result<Self> {
+        if hide_secondary {
+            return Err(problem(
+                "direct work-area replacement is primary-only; set hide_secondary=false",
+            ));
+        }
+        if !(1..=512).contains(&physical_height) {
+            return Err(problem("invalid reservation height"));
+        }
+        require_pm_v2()?;
         let topology = DisplayTopology::capture()?;
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--watchdog")
@@ -665,60 +737,59 @@ impl Replacement {
         let mut s = Self {
             child,
             input: Some(input),
-            backup: Vec::new(),
-            topology,
+            record: None,
             go: false,
             finished: false,
         };
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(7);
+        let w = s.input.as_mut().expect("private watchdog pipe");
+        w.write_all(handshake_tag(false))?;
+        w.write_all(&[u8::from(bottom)])?;
+        w.write_all(&physical_height.to_le_bytes())?;
+        read_status(&mut reader, b'R', until)?;
+        let mut hw = [0; 8];
+        read_by(&mut reader, &mut hw, until)?;
+        let mut owner = [0; 4];
+        read_by(&mut reader, &mut owner, until)?;
+        let t = Tray {
+            hw: i64::from_le_bytes(hw) as isize,
+            owner: u32::from_le_bytes(owner),
+        };
+        if !t.is_live() || !t.is_primary() {
+            return Err(problem("Explorer changed before hide"));
+        }
+        // Guard's exclusive private file is not caller-specified. Capture
+        // and independently authenticate exact original/target before GO,
+        // preserving an in-memory snapshot for a guard-only crash.
+        let record = Journal::parent_snapshot()?;
+        if !record.agrees(t, &topology, bottom, physical_height) {
+            return Err(problem("watchdog snapshot disagrees"));
+        }
+        record.verify_before_hide()?;
+        s.record = Some(record);
+        s.go = true;
         s.input
             .as_mut()
-            .unwrap()
-            .write_all(handshake_tag(hide_secondary))?;
-        let mut hdr = [0; 2];
-        read_by(&mut reader, &mut hdr, until)?;
-        if hdr[0] != b'R' || !(1..=MAX_TRAYS).contains(&(hdr[1] as usize)) {
-            return Err(problem("invalid watchdog READY"));
-        }
-        for _ in 0..hdr[1] {
-            let mut b = [0; 8];
-            read_by(&mut reader, &mut b, until)?;
-            let hw = i64::from_le_bytes(b) as isize;
-            let mut b = [0; 4];
-            read_by(&mut reader, &mut b, until)?;
-            let owner = u32::from_le_bytes(b);
-            let t = Tray { hw, owner };
-            if !t.is_live() || (!hide_secondary && !t.is_primary()) {
-                return Err(problem("Explorer changed before hide"));
-            }
-            s.backup.push(t);
-        }
-        if !valid_ready(hide_secondary, s.backup.iter().map(Tray::is_primary)) {
-            return Err(problem("watchdog omitted primary taskbar"));
-        }
-        if !s.topology.unchanged()? {
-            return Err(problem("display topology changed during watchdog setup"));
-        }
-        s.go = true;
-        s.input.as_mut().unwrap().write_all(b"H")?;
-        let mut ack = [0];
-        read_by(&mut reader, &mut ack, until)?;
-        if ack != *b"A" {
-            return Err(problem("watchdog failed to arm"));
-        }
-        if !s.topology.unchanged()? {
+            .expect("private watchdog pipe")
+            .write_all(b"H")?;
+        read_status(&mut reader, b'A', until)?;
+        if !s.healthy() {
             return Err(problem(
-                "display topology changed while replacement was armed",
+                "watchdog failed to confirm exact work-area reservation",
             ));
         }
         Ok(s)
     }
+    pub fn reserved_bounds(&self) -> (i32, i32, i32, i32) {
+        self.record
+            .as_ref()
+            .expect("armed primary reservation")
+            .strip()
+    }
     pub fn healthy(&self) -> bool {
         (unsafe { WaitForSingleObject(self.child.as_raw_handle() as _, 0) == WAIT_TIMEOUT })
-            && matches!(self.topology.unchanged(), Ok(true))
+            && self.record.as_ref().is_some_and(Record::healthy)
     }
-    /// On normal shutdown, drop the appbar reservation first, then confirm
-    /// restoration. On panic/early return Drop invokes the same bounded path.
     pub fn finish(mut self) -> io::Result<()> {
         self.close()
     }
@@ -728,28 +799,37 @@ impl Replacement {
         }
         self.finished = true;
         drop(self.input.take());
-        // Closing the pipe plus signalling STOP also catches a guard that is
-        // still between READY and ACTIVE when its parent encounters an error.
         if let Ok(e) = open_event(STOP, EVENT_MODIFY_STATE) {
             unsafe {
                 SetEvent(e.0);
             }
         }
-        let until = Instant::now() + Duration::from_secs(2);
+        let until = Instant::now() + Duration::from_secs(5);
         let exited = loop {
             match self.child.try_wait() {
                 Ok(Some(st)) if st.success() => return Ok(()),
                 Ok(Some(_)) => break true,
                 Err(_) => break false,
                 Ok(None) if Instant::now() >= until => break false,
-                _ => thread::sleep(Duration::from_millis(15)),
+                _ => thread::sleep(Duration::from_millis(20)),
             }
         };
-        if self.go {
-            restore_windows(&self.backup)?;
-        }
+        // Never race a possibly still-writing guard. A terminated guard's
+        // recovery uses the authenticated pre-GO memory snapshot and agrees
+        // with the private file (or can verify original state without it).
         if !exited {
-            return Err(problem("watchdog has not confirmed exit; retry --restore and restart Explorer via Task Manager if necessary"));
+            return Err(problem(
+                "watchdog has not confirmed exit; retry --restore; restart Explorer if necessary",
+            ));
+        }
+        if self.go {
+            let expected = self
+                .record
+                .as_ref()
+                .ok_or_else(|| problem("missing pre-GO snapshot"))?;
+            recovery::recover(Some(expected))?;
+        } else {
+            return Err(problem("watchdog exited before GO (no mutation authorized); if a recovery journal remains, use explicit --restore"));
         }
         Ok(())
     }
@@ -757,23 +837,22 @@ impl Replacement {
 impl Drop for Replacement {
     fn drop(&mut self) {
         if let Err(e) = self.close() {
-            // Avoid eprintln!'s potential secondary panic in an unwinding Drop.
-            let _=writeln!(io::stderr().lock(),"Taskbar restoration not confirmed: {e}. Run lite-shell --restore; if needed, restart Windows Explorer in Task Manager.");
+            let _=writeln!(io::stderr().lock(),"Work-area/taskbar restoration not confirmed: {e}. Run lite-shell --restore, or restart Windows Explorer from Task Manager.");
         }
     }
 }
-/// With a running guard, restore only windows it owned. Without an instance,
-/// this explicit last resort shows the genuine current Explorer tray windows.
+
+/// A live session is stopped; otherwise explicit recovery may use only a
+/// verified same-logon journal. No journal or stale journal is never a
+/// reason to guess a full-screen work area or clear another app's margins.
 pub fn emergency_restore() -> io::Result<()> {
+    require_pm_v2()?;
+    recovery::ensure_scope()?;
     let ack = open_event(ACK, SYNC);
     match open_event(STOP, EVENT_MODIFY_STATE) {
         Ok(stop) => {
             win(unsafe { SetEvent(stop.0) })?;
-            // ACK proves that the taskbar visibility was restored, but not
-            // that the application's own AppBar reservation has been removed.
-            // Wait for both owners to release the instance *without* retaining
-            // the mutex handle ourselves. A modal/hung UI cannot report success.
-            let until = Instant::now() + Duration::from_secs(4);
+            let until = Instant::now() + Duration::from_secs(8);
             let name = wide(SINGLE);
             loop {
                 match Kernel::new(unsafe { OpenMutexW(SYNC, 0, name.as_ptr()) }) {
@@ -782,180 +861,60 @@ pub fn emergency_restore() -> io::Result<()> {
                     Ok(m) => drop(m),
                 }
                 if Instant::now() >= until {
-                    return Err(problem("Requested restore but lite-shell has not exited. Close its open dialogs; if unresponsive, end lite-shell (not its guard) in Task Manager and retry --restore."));
+                    return Err(problem("Restore requested but lite-shell has not exited. Close it and retry --restore."));
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            if let Ok(ack) = ack {
-                if unsafe { WaitForSingleObject(ack.0, 0) } != WAIT_OBJECT_0 {
-                    return Err(problem("Instance closed; exact taskbar restoration was not confirmed. Inspect the taskbar; retry --restore if it is still hidden."));
-                }
+            let confirmed = ack
+                .as_ref()
+                .is_ok_and(|a| unsafe { WaitForSingleObject(a.0, 0) } == WAIT_OBJECT_0);
+            if confirmed {
+                return Ok(());
             }
-            return Ok(());
+            // A killed guard may have lost its ACK object; do not infer
+            // exact recovery. Release old signaled event handles before
+            // serializing a fresh explicit repair against any new session.
+            drop(ack);
+            drop(stop);
+            return recover_without_instance();
         }
         Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {}
         Err(e) => return Err(e),
     }
-    // Prevent a concurrent new replacement from racing this last-resort repair.
+    recover_without_instance()
+}
+fn recover_without_instance() -> io::Result<()> {
     let _repair_lease = Instance::acquire()?;
-    let all = trays(false, true);
-    if all.is_empty() {
-        return Err(problem(
-            "no Explorer taskbar; restart Windows Explorer from Task Manager",
-        ));
-    }
-    restore_windows(&all)
-}
-
-/// A top/bottom reservation attached to a live, process-owned top-level window. This is
-/// an AppBar reservation, not a persistent SPI_SETWORKAREA setting. Explorer
-/// owns the calculation incl. other appbars: never overwrite a prior work area.
-pub struct AppBar {
-    hw: HWND,
-    height: i32,
-    callback: u32,
-    bottom: bool,
-    registered: bool,
-    last: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
-    reserved: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
-}
-impl AppBar {
-    fn data(&self) -> APPBARDATA {
-        let mut d: APPBARDATA = unsafe { zeroed() };
-        d.cbSize = size_of::<APPBARDATA>() as u32;
-        d.hWnd = self.hw;
-        d.uCallbackMessage = self.callback;
-        d.uEdge = if self.bottom { ABE_BOTTOM } else { ABE_TOP };
-        d
-    }
-    pub fn register_top(hwnd: isize, height: i32, callback_msg: u32) -> io::Result<Self> {
-        Self::register(hwnd, height, callback_msg, false)
-    }
-    pub fn register(hwnd: isize, height: i32, callback_msg: u32, bottom: bool) -> io::Result<Self> {
-        let hw = hwnd as HWND;
-        if hw.is_null()
-            || unsafe { IsWindow(hw) } == 0
-            || pid(hw) != std::process::id()
-            || !(1..=256).contains(&height)
-            || !(WM_APP..=0xbfff).contains(&callback_msg)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid appbar registration",
-            ));
-        }
-        let mut a = Self {
-            hw,
-            height,
-            callback: callback_msg,
-            bottom,
-            registered: false,
-            last: std::cell::Cell::new(None),
-            reserved: std::cell::Cell::new(None),
-        };
-        let mut d = a.data();
-        if unsafe { SHAppBarMessage(ABM_NEW, &mut d) } == 0 {
-            return Err(problem("Explorer rejected appbar registration"));
-        }
-        a.registered = true;
-        a.reposition()?;
-        Ok(a)
-    }
-    /// Actual rectangle returned by Explorer on ABM_SETPOS. The caller can
-    /// register a hidden reservation HWND and independently position its
-    /// visible floating dock inside these bounds. No work-area SPI writes.
-    pub fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
-        self.reserved.get()
-    }
-    pub fn reposition(&self) -> io::Result<()> {
-        let mut d = self.data();
-        let (width, screen_height) =
-            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        let (left, top, right, bottom) =
-            initial_bounds(width, screen_height, self.height, self.bottom)
-                .ok_or_else(|| problem("primary monitor missing or too small"))?;
-        d.rc = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        if unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) } == 0 {
-            return Err(problem("Explorer failed to negotiate appbar"));
-        }
-        // Preserve Explorer's chosen edge. Enforce only the desired thickness.
-        let r = d.rc;
-        let (left, top, right, bottom) = negotiated_bounds(
-            (r.left, r.top, r.right, r.bottom),
-            width,
-            screen_height,
-            self.height,
-            self.bottom,
-        )
-        .ok_or_else(|| problem("insufficient work area for appbar"))?;
-        d.rc = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let r = d.rc;
-        let desired = (r.left, r.top, r.right, r.bottom);
-        if self.last.get() != Some(desired) {
-            self.last.set(Some(desired)); // Suppress recursive ABN_POSCHANGED.
-            if unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) } == 0 {
-                self.last.set(None);
-                self.reserved.set(None);
-                return Err(problem("Explorer failed to reserve appbar area"));
+    match recovery::recover(None) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            // Last-resort visibility only; there is no trustworthy work
+            // rectangle to write. Do not touch secondary taskbars.
+            let all = trays(false, false);
+            if all.is_empty() {
+                return Err(problem(
+                    "No trusted Explorer tray. Restart Windows Explorer from Task Manager.",
+                ));
             }
-            let r = d.rc;
-            if r.left < 0
-                || r.right > width
-                || r.left >= r.right
-                || r.top < 0
-                || r.bottom > screen_height
-                || r.top >= r.bottom
-            {
-                self.reserved.set(None);
-                return Err(problem("Explorer returned invalid reservation bounds"));
-            }
-            self.reserved.set(Some((r.left, r.top, r.right, r.bottom)));
+            restore_windows(&all)?;
+            let _=writeln!(io::stderr().lock(),"No recovery journal: primary taskbar visibility restored only. No work area was guessed. Restart Windows Explorer if maximized windows still have incorrect margins.");
+            Ok(())
         }
-        let (left, top, right, bottom) = self
-            .bounds()
-            .ok_or_else(|| problem("missing reservation bounds"))?;
-        let r = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let mut at: RECT = unsafe { zeroed() };
-        if unsafe { GetWindowRect(self.hw, &mut at) } != 0
-            && (at.left, at.top, at.right, at.bottom) == (r.left, r.top, r.right, r.bottom)
-        {
-            return Ok(());
-        }
-        win(unsafe {
-            SetWindowPos(
-                self.hw,
-                HWND_TOPMOST,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOACTIVATE,
-            )
-        })
-    }
-}
-impl Drop for AppBar {
-    fn drop(&mut self) {
-        if self.registered {
-            let mut d = self.data();
-            unsafe {
-                SHAppBarMessage(ABM_REMOVE, &mut d);
-            }
+        Err(e) => {
+            // Explicit emergency request authorizes re-showing the current
+            // trusted primary tray, NOT writing stale/unknown coordinates.
+            let all = trays(false, false);
+            let visibility = if all.is_empty() {
+                Err(problem("no trusted primary tray"))
+            } else {
+                restore_windows(&all)
+            };
+            let suffix = if visibility.is_ok() {
+                "Primary tray visibility restored only."
+            } else {
+                "Could not confirm primary tray visibility."
+            };
+            Err(io::Error::other(format!("{e}. {suffix} Work area was not guessed; if stale, restart Windows Explorer, inspect the retained recovery journal in LocalAppData and remove it only after recovery is confirmed.")))
         }
     }
 }

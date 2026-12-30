@@ -1,6 +1,6 @@
 //! Portable floating-dock geometry. All widths are bounded by the usable monitor.
 //! Essential controls are allocated before optional status or task buttons.
-use super::layout::{bar_height, clock_width, Item, LaunchSlot, Slots};
+use super::layout::{bar_height, Item, LaunchSlot, Slots};
 use shell_core::{ClockFormat, Density, DockLayout, WindowStyle};
 
 #[derive(Clone, Copy)]
@@ -29,14 +29,30 @@ pub fn height(d: Density, dpi: u32) -> i32 {
 }
 pub fn margin(layout: DockLayout, dpi: u32) -> i32 {
     if matches!(layout, DockLayout::Floating) {
-        scaled(9, dpi).clamp(1, 64)
+        scaled(7, dpi).clamp(1, 64)
+    } else {
+        0
+    }
+}
+pub fn panel_alpha(dark: bool) -> u8 {
+    if dark {
+        0xa5
+    } else {
+        0xb8
+    }
+}
+pub fn pill_alpha(active: bool, hovered: bool) -> u8 {
+    if active {
+        31
+    } else if hovered {
+        20
     } else {
         0
     }
 }
 pub fn rounding(layout: DockLayout, dpi: u32) -> i32 {
     if matches!(layout, DockLayout::Floating) {
-        scaled(17, dpi).max(1)
+        scaled(20, dpi).max(1)
     } else {
         0
     }
@@ -66,13 +82,21 @@ fn metrics(c: Content, dpi: u32) -> Metrics {
         pad: s(7),
         gap: s(4),
         cluster: s(8),
-        exit: s(48),
-        files: s(62),
-        launch: s(68),
-        clock: s(clock_width(c.clock)),
-        status: s(260),
-        next: s(32),
-        pin: s(90),
+        exit: s(40),
+        files: s(40),
+        launch: s(40),
+        clock: s(match c.clock {
+            ClockFormat::Hm => 55,
+            ClockFormat::Hms => 75,
+            ClockFormat::YmdHm | ClockFormat::DmyHm => 96,
+        }),
+        status: s(148),
+        next: s(28),
+        pin: s(if matches!(c.style, WindowStyle::Icons) {
+            43
+        } else {
+            90
+        }),
         window,
     }
 }
@@ -175,10 +199,16 @@ pub fn arrange(width: i32, dpi: u32, c: Content, page: usize) -> (Slots, usize) 
         }
     }
     let total = c.pins.saturating_add(c.windows);
-    let minimum = if total > 0 {
-        m.window.min(m.pin).max(1) + m.next.min(m.window) / 2
-    } else {
+    let minimum = if total == 0 {
         0
+    } else if total == 1 {
+        if c.pins == 1 {
+            m.pin
+        } else {
+            m.window
+        }
+    } else {
+        m.window.min(m.pin).max(1) + m.next.min(m.window) / 2
     };
     if c.launcher != LaunchSlot::Back && right - left >= m.clock + m.gap + minimum {
         slots.push((right - m.clock, right, Item::Clock));
@@ -226,14 +256,14 @@ pub fn arrange(width: i32, dpi: u32, c: Content, page: usize) -> (Slots, usize) 
         .saturating_sub(i64::from(m.gap));
     let overflow = natural > i64::from(capacity);
     let next_w = if overflow {
-        m.next.min((capacity / 3).max(1))
+        m.next.min((capacity / 3).max(1)).min((capacity - 1).max(0))
     } else {
         0
     };
     let room = capacity
         - next_w
         - if next_w > 0 {
-            m.gap.min((capacity - next_w).saturating_sub(1))
+            m.gap.min((capacity - next_w).saturating_sub(1).max(0))
         } else {
             0
         };
@@ -362,6 +392,34 @@ mod tests {
             assert_eq!(pin, (0..5).collect::<Vec<_>>());
             assert_eq!(wins, (0..20).collect::<Vec<_>>());
         }
+    }
+    #[test]
+    fn tint_and_highlight_are_translucent() {
+        assert!((0x99..=0xb8).contains(&panel_alpha(true)));
+        assert!((0x99..=0xb8).contains(&panel_alpha(false)));
+        assert_eq!(pill_alpha(true, false), 31);
+        assert_eq!(pill_alpha(false, true), 20);
+        assert_eq!(pill_alpha(false, false), 0);
+    }
+    #[test]
+    fn tiny_widths_disjoint_and_one_window_preserves_clock() {
+        for dpi in [96, 120, 144, 192] {
+            for width in 0..=512 {
+                let (mut slots, _) = arrange(width, dpi, content(), 999);
+                slots.sort_by_key(|v| v.0);
+                assert!(slots.iter().all(|v| v.0 >= 0 && v.1 > v.0 && v.1 <= width));
+                assert!(slots.windows(2).all(|v| v[0].1 <= v[1].0));
+            }
+        }
+        let mut c = content();
+        c.files = false;
+        c.launcher = LaunchSlot::None;
+        c.windows = 1;
+        c.pins = 0;
+        let w = preferred_width(1920, 96, c, DockLayout::Floating, false);
+        let (slots, _) = arrange(w, 96, c, 0);
+        assert!(slots.iter().any(|v| v.2 == Item::Clock));
+        assert!(slots.iter().any(|v| v.2 == Item::Window(0)));
     }
     #[test]
     fn tiles_never_overlap_and_exit_survives() {

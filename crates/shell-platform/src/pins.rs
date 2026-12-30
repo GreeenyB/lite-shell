@@ -30,7 +30,8 @@ fn ordinary(name: &OsStr) -> bool {
         })
     })
 }
-pub fn launch_pinned(path: &Path, args: &[String]) -> io::Result<()> {
+/// Read-only validation before icon extraction or an explicit app launch.
+pub fn verified_local_exe(path: &Path) -> io::Result<()> {
     // Do not normalize arbitrary input first; disallow aliases, junctions, alternate streams, UNC paths.
     let s = path
         .to_str()
@@ -80,6 +81,10 @@ pub fn launch_pinned(path: &Path, args: &[String]) -> io::Result<()> {
     if !fs::metadata(path)?.is_file() {
         return Err(reject("Not a regular executable file"));
     }
+    Ok(())
+}
+pub fn launch_pinned(path: &Path, args: &[String]) -> io::Result<()> {
+    verified_local_exe(path)?;
     // Native args() supplies structured argument quoting. Reject known command/script hosts.
     let base = path
         .file_name()

@@ -39,6 +39,7 @@ pub enum GlassMode {
 // Documented values for Windows SDK revisions newer than windows-sys 0.59.
 const DARK: u32 = 20;
 const CORNER: u32 = 33;
+const BORDER: u32 = 34;
 const BACKDROP: u32 = 38;
 const ALPHA: u32 = 39;
 const BACKDROP_BUILD: u32 = 22621;
@@ -143,6 +144,7 @@ fn reset(h: HWND, build: u32) -> GlassMode {
     }
     if build >= 22000 {
         let _ = set(h, CORNER, 0);
+        let _ = set(h, BORDER, 0xffffffff);
         let _ = set(h, DARK, 0);
     }
     GlassMode::Opaque
@@ -188,7 +190,8 @@ pub fn configure_glass(hwnd: isize, enabled: bool, dark: bool, kind: GlassKind) 
     // keep all margins zero and never alter the alpha interpretation.
     let material = if kind == GlassKind::Dock { 3 } else { 2 };
     if !set(h, DARK, u32::from(dark))
-        || !set(h, CORNER, 2)
+        || !set(h, CORNER, if kind == GlassKind::Dock { 1 } else { 2 })
+        || (kind == GlassKind::Dock && !set(h, BORDER, 0xfffffffe))
         || !set(h, BACKDROP, material)
         || !margins(h, if use_alpha { -1 } else { 0 })
     {

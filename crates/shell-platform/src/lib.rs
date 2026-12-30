@@ -1,4 +1,4 @@
-//! Narrow Windows desktop boundary. No persistent SPI, registry or service changes.
+//! Narrow Windows desktop boundary. Only guarded transient work-area changes, no registry or service changes.
 #![deny(unsafe_op_in_unsafe_fn)]
 #[cfg(any(windows, test))]
 mod edges;
@@ -8,6 +8,8 @@ mod native;
 mod policy;
 #[cfg(any(windows, test))]
 mod topology;
+#[cfg(any(windows, test))]
+mod workarea;
 #[cfg(windows)]
 pub use native::*;
 
@@ -19,7 +21,7 @@ pub use events::{WindowEvents, WINDOWS_CHANGED};
 #[cfg(all(windows, feature = "events"))]
 mod pins;
 #[cfg(all(windows, feature = "events"))]
-pub use pins::launch_pinned;
+pub use pins::{launch_pinned, verified_local_exe};
 
 #[cfg(windows)]
 mod glass;

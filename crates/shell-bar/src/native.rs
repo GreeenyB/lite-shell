@@ -10,25 +10,33 @@ use shell_core::{
     WindowInfo, WindowStyle,
 };
 use shell_platform::{
-    configure_glass, AppBar, GlassKind, GlassMode, Instance, Replacement, WindowAction,
-    WindowEvents, WINDOWS_CHANGED as CHANGE,
+    configure_glass, GlassKind, GlassMode, Instance, Replacement, WindowAction, WindowEvents,
+    WINDOWS_CHANGED as CHANGE,
 };
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    ffi::OsString,
     io,
     io::Write as _,
     mem::{size_of, zeroed},
+    os::windows::ffi::{OsStrExt, OsStringExt},
     panic::{catch_unwind, AssertUnwindSafe},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr::{null, null_mut},
     rc::Rc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::*,
-    System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
+    Storage::FileSystem::GetDriveTypeW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        SystemInformation::GetLocalTime,
+        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
     UI::{
         Controls::{
             InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TTF_TRACK, TTM_ADDTOOLW,
@@ -42,6 +50,7 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{
             TrackMouseEvent, TME_CANCEL, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT,
         },
+        Shell::ExtractIconExW,
         WindowsAndMessaging::*,
     },
 };
@@ -51,7 +60,6 @@ mod renderer;
 
 const CLICK: u32 = WM_APP + 52;
 const REPOSITION: u32 = WM_APP + 53;
-const CALLBACK: u32 = WM_APP + 54;
 const STOP: u32 = WM_APP + 55;
 const TIP_REFRESH: u32 = WM_APP + 56;
 const DISPLAY_CHANGE: u32 = WM_APP + 57;
@@ -77,7 +85,6 @@ struct Colors {
     text: u32,
     muted: u32,
     focus: u32,
-    pin: u32,
     danger: u32,
     active_marker: u32,
     hover: u32,
@@ -88,22 +95,22 @@ fn colors(t: Theme) -> Colors {
         Theme::Dark => Colors {
             bg: 0x1e1612,
             text: 0xfaf7f5,
-            muted: 0xc3b4aa,
+            muted: 0xede6df,
             focus: 0x6c4b34,
-            pin: 0x32261e,
+
             danger: 0x2e2a70,
-            active_marker: 0xffb96c,
+            active_marker: 0xffcd60,
             hover: 0x3f3129,
             pin_marker: 0xd8b689,
         },
         Theme::Light => Colors {
             bg: 0xfcf8f5,
             text: 0x291c14,
-            muted: 0x635043,
+            muted: 0x443326,
             focus: 0xffe5d0,
-            pin: 0xf8eee7,
+
             danger: 0xe1dfff,
-            active_marker: 0xb95d18,
+            active_marker: 0xffcd60,
             hover: 0xf7ebe1,
             pin_marker: 0x426548,
         },
@@ -112,7 +119,7 @@ fn colors(t: Theme) -> Colors {
             text: 0xffffff,
             muted: 0xf0f0f0,
             focus: 0x383838,
-            pin: 0x242424,
+
             danger: 0x424242,
             active_marker: 0xffffff,
             hover: 0x595959,
@@ -146,53 +153,144 @@ impl Drop for OwnedIcon {
         }
     }
 }
-fn icon_for(id: Identity) -> Option<Rc<OwnedIcon>> {
-    let hwnd = id.id as HWND;
+fn live_identity(id: Identity) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(id.id as HWND, &mut pid) != 0 && pid == id.pid }
+}
+struct QueryHandle(HANDLE);
+impl Drop for QueryHandle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn process_exe(id: Identity) -> Option<PathBuf> {
+    if !live_identity(id) {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id.pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = QueryHandle(handle);
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(handle.0, 0, path.as_mut_ptr(), &mut len) } == 0
+        || len == 0
+        || len as usize >= path.len()
+        || !live_identity(id)
+    {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(&path[..len as usize])))
+}
+fn verified_icon_path(path: &Path) -> bool {
+    // Shared strict ordinary path and reparse-ancestor checks; additionally
+    // reject removable/optical/network media before extracting any icon.
+    let Some(name) = path.to_str() else {
+        return false;
+    };
+    let b = name.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return false;
+    }
+    let root = [b[0].to_ascii_uppercase() as u16, 58, 92, 0];
+    (unsafe { GetDriveTypeW(root.as_ptr()) == 3 })
+        && shell_platform::verified_local_exe(path).is_ok()
+}
+fn exe_icon(path: &Path, id: Option<Identity>) -> Option<Rc<OwnedIcon>> {
+    if !verified_icon_path(path) || id.is_some_and(|v| !live_identity(v)) {
+        return None;
+    }
+    let encoded: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
-        let mut pid = 0;
-        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid != id.pid {
-            return None;
+        let mut large: HICON = null_mut();
+        let mut small: HICON = null_mut();
+        let count = ExtractIconExW(encoded.as_ptr(), 0, &mut large, &mut small, 1);
+        let chosen = if count > 0 && count != u32::MAX && id.is_none_or(live_identity) {
+            if !large.is_null() {
+                large
+            } else {
+                small
+            }
+        } else {
+            null_mut()
+        };
+        if !large.is_null() && large != chosen {
+            DestroyIcon(large);
         }
-        // One external window-message query, capped at 12ms. No shell icon
-        // handlers, COM, remote process injection, image loads, or filesystem scans.
-        let mut raw = 0usize;
-        let ok = SendMessageTimeoutW(
-            hwnd,
-            WM_GETICON,
-            ICON_SMALL2 as usize,
-            0,
-            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            12,
-            &mut raw,
-        );
-        if ok == 0 {
-            raw = 0;
+        if !small.is_null() && small != chosen && small != large {
+            DestroyIcon(small);
         }
-        if raw == 0 {
-            raw = GetClassLongPtrW(hwnd, GCLP_HICONSM) as usize;
-        }
-        if raw == 0 {
-            raw = GetClassLongPtrW(hwnd, GCLP_HICON) as usize;
-        }
-        if raw == 0 {
-            return None;
-        }
-        // Borrowed window/class icons may disappear; only retain our own copy.
-        let mut owner = 0;
-        if GetWindowThreadProcessId(hwnd, &mut owner) == 0 || owner != id.pid {
-            return None;
-        }
-        let owned = CopyIcon(raw as HICON);
-        if owned.is_null() {
+        if chosen.is_null() {
             None
         } else {
-            Some(Rc::new(OwnedIcon(owned)))
+            Some(Rc::new(OwnedIcon(chosen)))
         }
+    }
+}
+enum IconResult {
+    Ready(Option<Rc<OwnedIcon>>),
+    Deferred,
+}
+fn icon_for(id: Identity, extractions: &mut usize) -> IconResult {
+    let hwnd = id.id as HWND;
+    unsafe {
+        if !live_identity(id) {
+            return IconResult::Ready(None);
+        }
+        let mut raw = 0usize;
+        // At most two bounded 8ms WM_GETICON attempts; no cross-process hooks.
+        for kind in [ICON_SMALL, ICON_SMALL2] {
+            if !live_identity(id) {
+                return IconResult::Ready(None);
+            }
+            if SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                kind as usize,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                8,
+                &mut raw,
+            ) != 0
+                && raw != 0
+            {
+                break;
+            }
+            raw = 0;
+        }
+        if raw == 0 && live_identity(id) {
+            raw = GetClassLongPtrW(hwnd, GCLP_HICONSM) as usize;
+        }
+        if raw == 0 && live_identity(id) {
+            raw = GetClassLongPtrW(hwnd, GCLP_HICON) as usize;
+        }
+        if raw != 0 && live_identity(id) {
+            let owned = CopyIcon(raw as HICON);
+            if !owned.is_null() {
+                if live_identity(id) {
+                    return IconResult::Ready(Some(Rc::new(OwnedIcon(owned))));
+                }
+                DestroyIcon(owned);
+                return IconResult::Ready(None);
+            }
+        }
+        if !live_identity(id) {
+            return IconResult::Ready(None);
+        }
+        if *extractions == 0 {
+            return IconResult::Deferred;
+        }
+        *extractions -= 1;
+        IconResult::Ready(process_exe(id).and_then(|p| exe_icon(&p, Some(id))))
     }
 }
 #[derive(Default)]
 struct IconCache {
     entries: VecDeque<(Identity, Option<Rc<OwnedIcon>>)>,
+    pins: VecDeque<(usize, Option<Rc<OwnedIcon>>)>,
 }
 impl IconCache {
     fn retain_live(&mut self, windows: &[WindowInfo]) {
@@ -203,6 +301,7 @@ impl IconCache {
         &mut self,
         id: Identity,
         budget: &mut usize,
+        extractions: &mut usize,
         pending: &mut bool,
     ) -> Option<Rc<OwnedIcon>> {
         if let Some(i) = self.entries.iter().position(|v| v.0 == id) {
@@ -216,12 +315,39 @@ impl IconCache {
             return None;
         }
         *budget -= 1;
-        let icon = icon_for(id);
+        let icon = match icon_for(id, extractions) {
+            IconResult::Ready(icon) => icon,
+            IconResult::Deferred => {
+                *pending = true;
+                return None;
+            }
+        };
         if self.entries.len() >= ICON_CAP {
             self.entries.pop_front();
         }
-        // Negative cache prevents repeated timeouts for windows with no usable icon.
         self.entries.push_back((id, icon.clone()));
+        icon
+    }
+    fn pin(
+        &mut self,
+        i: usize,
+        path: &Path,
+        extractions: &mut usize,
+        pending: &mut bool,
+    ) -> Option<Rc<OwnedIcon>> {
+        if let Some(entry) = self.pins.iter().find(|v| v.0 == i) {
+            return entry.1.clone();
+        }
+        if *extractions == 0 {
+            *pending = true;
+            return None;
+        }
+        *extractions -= 1;
+        let icon = exe_icon(path, None);
+        if self.pins.len() >= 32 {
+            self.pins.pop_front();
+        }
+        self.pins.push_back((i, icon.clone()));
         icon
     }
 }
@@ -234,6 +360,8 @@ enum Button {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Target {
     None,
+    #[cfg(feature = "status")]
+    Status,
     Files,
     LaunchMenu,
     Pin(usize),
@@ -255,6 +383,8 @@ struct Tile {
     icon: Option<Rc<OwnedIcon>>,
     kind: Item,
     active: bool,
+    #[cfg(feature = "status")]
+    status: Option<super::status::Reading>,
 }
 struct Frame {
     tiles: Vec<Tile>,
@@ -265,6 +395,7 @@ struct Frame {
     radius: i32,
     dark: bool,
     style: WindowStyle,
+    clock_format: ClockFormat,
 }
 /// Only visible, actually ellipsized window labels become native tooltip tools.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,7 +403,7 @@ struct TipCandidate {
     left: i32,
     right: i32,
     height: i32,
-    identity: Identity,
+    target: Target,
     label: String,
 }
 struct NativeTips {
@@ -393,7 +524,7 @@ impl Tips {
             drop(self.native.take());
         }
     }
-    fn show(&mut self, parent: HWND, expected: Identity) {
+    fn show(&mut self, parent: HWND, expected: Target) {
         if self.disabled {
             return;
         }
@@ -401,7 +532,7 @@ impl Tips {
             self.hide();
             return;
         };
-        if candidate.identity != expected {
+        if candidate.target != expected {
             return;
         }
         if self.active.as_ref() == Some(&candidate) {
@@ -413,7 +544,7 @@ impl Tips {
         }
         match NativeTips::create(parent, &candidate, dpi(parent), point) {
             Ok(t) => {
-                TIP_ACTIVE.set(Some(candidate.identity));
+                TIP_ACTIVE.set(Some(candidate.target));
                 self.active = Some(candidate);
                 self.native = Some(t);
             }
@@ -499,7 +630,7 @@ fn track_hover(h: HWND, l: LPARAM) {
         t.borrow()
             .iter()
             .find(|c| x >= c.left && x < c.right && y >= 0 && y < c.height)
-            .map(|c| c.identity)
+            .map(|c| c.target)
     });
     let old = HOVER_TRACKED.get();
     if old != target {
@@ -534,13 +665,12 @@ fn track_hover(h: HWND, l: LPARAM) {
 }
 thread_local! {
     static GLASS_ACTIVE:Cell<bool>=const{Cell::new(false)};
-    static RESERVE_OWNER:Cell<isize>=const{Cell::new(0)};
     static TIPS:RefCell<Vec<TipCandidate>>=const {RefCell::new(Vec::new())};
     static HOVER_POINT:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
     static TRACK_LEAVE:Cell<bool>=const {Cell::new(false)};
-    static TIP_ACTIVE:Cell<Option<Identity>>=const {Cell::new(None)};
-    static HOVER_TRACKED:Cell<Option<Identity>>=const {Cell::new(None)};
-    static HOVER_READY:Cell<Option<Identity>>=const {Cell::new(None)};
+    static TIP_ACTIVE:Cell<Option<Target>>=const {Cell::new(None)};
+    static HOVER_TRACKED:Cell<Option<Target>>=const {Cell::new(None)};
+    static HOVER_READY:Cell<Option<Target>>=const {Cell::new(None)};
     static TIP_QUEUED:Cell<bool>=const {Cell::new(false)};
     static FRAME:RefCell<Option<Frame>>=const {RefCell::new(None)};
     static PAINTED:RefCell<Vec<HitBox>>=const {RefCell::new(Vec::new())};
@@ -575,7 +705,238 @@ unsafe fn pill(dc: HDC, rect: &RECT, fill: u32, radius: i32) {
 }
 /// Draw only dock content. Glass renderer calls this on two opaque backgrounds;
 /// the ordinary GDI fallback calls it once on its solid rounded window.
-unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandidate> {
+#[derive(Clone, Copy)]
+struct GlassLayer {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+    radius: i32,
+    color: u32,
+    alpha: u8,
+}
+fn tile_hovered(frame: &Frame, t: &Tile) -> bool {
+    t.hit.target != Target::None
+        && HOVER_POINT
+            .get()
+            .is_some_and(|(x, y)| x >= t.hit.left && x < t.hit.right && y >= 0 && y < frame.height)
+}
+fn glass_layers(frame: &Frame) -> Vec<GlassLayer> {
+    let pad = scale(5, frame.dpi).max(1).min(frame.height / 3);
+    let mut layers = Vec::new();
+    for t in &frame.tiles {
+        let hovered = tile_hovered(frame, t);
+        let alpha = dock::pill_alpha(t.active, hovered); // ~.12 and ~.08
+        if alpha == 0 {
+            continue;
+        }
+        let color = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
+            0x5040ff
+        } else if frame.dark {
+            0xffffff
+        } else {
+            0x172535
+        };
+        layers.push(GlassLayer {
+            left: t.hit.left,
+            right: t.hit.right,
+            top: pad,
+            bottom: frame.height - pad,
+            radius: scale(11, frame.dpi).max(1),
+            color,
+            alpha,
+        });
+    }
+    layers.sort_by_key(|v| v.left);
+    layers
+}
+#[derive(Clone, Copy)]
+enum Glyph {
+    Grid,
+    Back,
+    Folder,
+    Exit,
+    Next,
+    Window,
+}
+unsafe fn glyph(dc: HDC, rect: &RECT, glyph: Glyph, color: u32, dpi: u32) {
+    let max_px = scale(19, dpi)
+        .min(rect.right - rect.left - 2)
+        .min(rect.bottom - rect.top - 2);
+    if max_px < 5 {
+        return;
+    }
+    let x = rect.left + (rect.right - rect.left - max_px) / 2;
+    let y = rect.top + (rect.bottom - rect.top - max_px) / 2;
+    let k = |n: i32| n * max_px / 20;
+    let px = |a| x + k(a);
+    let py = |b| y + k(b);
+    let line = |points: &[(i32, i32)]| {
+        // All glyphs have at most eight points; keep the scratch on stack.
+        let mut v: [POINT; 8] = zeroed();
+        for (out, (a, b)) in v.iter_mut().zip(points.iter().copied()) {
+            *out = POINT { x: px(a), y: py(b) };
+        }
+        Polyline(dc, v.as_ptr(), points.len().min(v.len()) as i32);
+    };
+    let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+    let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    SetDCPenColor(dc, color);
+    match glyph {
+        Glyph::Grid => {
+            for yy in [2, 11] {
+                for xx in [2, 11] {
+                    RoundRect(
+                        dc,
+                        px(xx),
+                        py(yy),
+                        px(xx + 7),
+                        py(yy + 7),
+                        k(2).max(1),
+                        k(2).max(1),
+                    );
+                }
+            }
+        }
+        Glyph::Back => {
+            line(&[(16, 10), (3, 10), (9, 4)]);
+            line(&[(3, 10), (9, 16)]);
+        }
+        Glyph::Folder => {
+            line(&[(2, 5), (8, 5), (11, 8), (18, 8), (18, 17), (2, 17), (2, 5)]);
+            line(&[(2, 9), (18, 9)]);
+        }
+        Glyph::Exit => {
+            line(&[(10, 3), (3, 3), (3, 17), (10, 17)]);
+            line(&[(8, 10), (18, 10), (14, 6)]);
+            line(&[(18, 10), (14, 14)]);
+        }
+        Glyph::Next => line(&[(7, 4), (13, 10), (7, 16)]),
+        Glyph::Window => {
+            RoundRect(dc, px(2), py(3), px(18), py(17), k(3).max(1), k(3).max(1));
+            line(&[(2, 7), (18, 7)]);
+            line(&[(5, 5), (7, 5)]);
+        }
+    }
+    if !old_brush.is_null() {
+        SelectObject(dc, old_brush);
+    }
+    if !old_pen.is_null() {
+        SelectObject(dc, old_pen);
+    }
+}
+unsafe fn centered_text(dc: HDC, mut r: RECT, text: &str) {
+    if r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    let text = wide(text);
+    DrawTextW(
+        dc,
+        text.as_ptr(),
+        (text.len() - 1) as i32,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+}
+fn add_tip(tips: &mut Vec<TipCandidate>, f: &Frame, t: &Tile, enabled: bool) {
+    if enabled && tips.len() < TIP_CAP && !t.label.is_empty() {
+        tips.push(TipCandidate {
+            left: t.hit.left,
+            right: t.hit.right,
+            height: f.height,
+            target: t.hit.target,
+            label: t.label.clone(),
+        });
+    }
+}
+#[cfg(feature = "status")]
+unsafe fn status_glyph(dc: HDC, rect: RECT, value: super::status::Reading, color: u32, dpi: u32) {
+    use super::status::Battery;
+    let mut battery = rect;
+    let split = rect.left + (rect.right - rect.left) * 46 / 100;
+    battery.right = split;
+    let w = scale(17, dpi)
+        .min((battery.right - battery.left) / 2)
+        .max(1);
+    let h = scale(10, dpi).min(battery.bottom - battery.top).max(1);
+    let x = battery.left + scale(3, dpi).max(0);
+    let y = battery.top + (battery.bottom - battery.top - h) / 2;
+    if w >= 7 && h >= 5 {
+        let prev_b = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let prev_p = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCPenColor(dc, color);
+        if value.battery == Battery::Absent {
+            // Outline plug, not a fictional charging battery.
+            let a = [
+                POINT {
+                    x: x + 2,
+                    y: y + h / 2,
+                },
+                POINT {
+                    x: x + w - 2,
+                    y: y + h / 2,
+                },
+                POINT {
+                    x: x + w - 2,
+                    y: y + h - 1,
+                },
+            ];
+            Polyline(dc, a.as_ptr(), a.len() as i32);
+            let b = [
+                POINT { x: x + 4, y },
+                POINT {
+                    x: x + 4,
+                    y: y + h / 2,
+                },
+                POINT {
+                    x: x + w - 5,
+                    y: y + h / 2,
+                },
+                POINT { x: x + w - 5, y },
+            ];
+            Polyline(dc, b.as_ptr(), b.len() as i32);
+        } else {
+            Rectangle(dc, x, y, x + w - 2, y + h);
+            MoveToEx(dc, x + w - 1, y + h / 3, null_mut());
+            LineTo(dc, x + w - 1, y + h - h / 3);
+        }
+        if !prev_p.is_null() {
+            SelectObject(dc, prev_p);
+        }
+        if !prev_b.is_null() {
+            SelectObject(dc, prev_b);
+        }
+        if let Battery::Level(n) = value.battery {
+            let fill = (w - 5).max(0) * i32::from(n) / 100;
+            if fill > 0 {
+                let r = RECT {
+                    left: x + 2,
+                    top: y + 2,
+                    right: x + 2 + fill,
+                    bottom: y + h - 2,
+                };
+                pill(dc, &r, color, 1);
+            }
+        }
+    }
+    battery.left = x + w + scale(3, dpi);
+    centered_text(dc, battery, &value.battery_label());
+    let memory = RECT {
+        left: split,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    centered_text(dc, memory, &value.ram_label());
+}
+/// Raster only content for glass: tile backgrounds are translucent CPU
+/// compositing layers. The direct GDI opaque fallback uses readable solid pills.
+unsafe fn draw_contents(
+    dc: HDC,
+    f: &Frame,
+    collect_tips: bool,
+    glass_content: bool,
+) -> Vec<TipCandidate> {
     let font = FONT.get();
     let font = if font == 0 {
         GetStockObject(DEFAULT_GUI_FONT)
@@ -584,10 +945,9 @@ unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandid
     };
     let prev = SelectObject(dc, font);
     let bg = SetBkMode(dc, TRANSPARENT as i32);
-    let mut clipped = Vec::new();
+    let mut tips = Vec::new();
     let margin = scale(7, f.dpi).max(1);
-    let pad = scale(6, f.dpi).min(f.height / 3).max(1);
-    let radius = scale(10, f.dpi).max(1);
+    let pad = scale(5, f.dpi).min(f.height / 3).max(1);
     for t in &f.tiles {
         let mut rect = RECT {
             left: t.hit.left,
@@ -595,82 +955,119 @@ unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandid
             right: t.hit.right,
             bottom: f.height - pad,
         };
-        let hovered = t.hit.target != Target::None
-            && HOVER_POINT
-                .get()
-                .is_some_and(|(x, y)| x >= t.hit.left && x < t.hit.right && y >= 0 && y < f.height);
-        let background = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
-            Some(f.palette.danger)
-        } else if hovered {
-            Some(f.palette.hover)
-        } else if t.active {
-            Some(f.palette.focus)
-        } else if matches!(
-            t.kind,
-            Item::Pin(_)
-                | Item::Files
-                | Item::Launcher
-                | Item::Close
-                | Item::Restore
-                | Item::Minimize
-                | Item::CloseWindow
-                | Item::Cancel
-        ) {
-            Some(f.palette.pin)
-        } else {
-            None
-        };
-        if let Some(color) = background {
-            pill(dc, &rect, color, radius);
+        let hovered = tile_hovered(f, t);
+        if !glass_content {
+            let fill = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
+                Some(f.palette.danger)
+            } else if hovered {
+                Some(f.palette.hover)
+            } else if t.active {
+                Some(f.palette.focus)
+            } else {
+                None
+            };
+            if let Some(c) = fill {
+                pill(dc, &rect, c, scale(11, f.dpi));
+            }
         }
-        // Active task and pinned shortcut have clearly different small marks.
-        if t.active {
-            let w = scale(18, f.dpi).min((rect.right - rect.left).max(1));
+        if matches!(t.kind, Item::Window(_)) {
+            let w = if t.active {
+                scale(16, f.dpi)
+            } else {
+                scale(3, f.dpi)
+            }
+            .clamp(1, (rect.right - rect.left).max(1));
             let x = rect.left + (rect.right - rect.left - w) / 2;
             let h = scale(3, f.dpi).max(1);
             let line = RECT {
                 left: x,
-                top: (f.height - h - 1).max(0),
+                top: (f.height - h - 2).max(0),
                 right: x + w,
-                bottom: f.height - 1,
+                bottom: f.height - 2,
             };
-            pill(dc, &line, f.palette.active_marker, h);
+            pill(
+                dc,
+                &line,
+                if t.active {
+                    f.palette.active_marker
+                } else {
+                    f.palette.muted
+                },
+                h,
+            );
         }
         if matches!(t.kind, Item::Pin(_)) {
-            let w = scale(12, f.dpi).min((rect.right - rect.left).max(1));
+            let w = scale(3, f.dpi).max(1).min((rect.right - rect.left).max(1));
             let x = rect.left + (rect.right - rect.left - w) / 2;
-            let h = scale(2, f.dpi).max(1);
-            let mark = RECT {
+            let r = RECT {
                 left: x,
                 top: rect.top,
                 right: x + w,
-                bottom: rect.top + h,
+                bottom: rect.top + w,
             };
-            pill(dc, &mark, f.palette.pin_marker, h);
+            pill(dc, &r, f.palette.pin_marker, w);
         }
-        let icon_only = matches!(t.kind, Item::Window(_)) && matches!(f.style, WindowStyle::Icons);
         let muted = match t.kind {
             Item::Clock | Item::MenuTarget => true,
             #[cfg(feature = "status")]
             Item::Status => true,
             _ => false,
         };
-        SetTextColor(
-            dc,
-            if muted {
-                f.palette.muted
+        let color = if muted {
+            f.palette.muted
+        } else {
+            f.palette.text
+        };
+        SetTextColor(dc, color);
+        let control = match t.kind {
+            Item::Files => Some(Glyph::Folder),
+            Item::Launcher => Some(if t.label == "Back" {
+                Glyph::Back
             } else {
-                f.palette.text
-            },
-        );
-        let mut shown = t.label.as_str();
-        let mut fallback = String::new();
-        let align = if icon_only {
-            if let Some(icon) = t.icon.as_ref() {
-                let px = scale(26, f.dpi)
-                    .min(rect.right - rect.left - 2)
-                    .min(rect.bottom - rect.top - 2)
-                    .max(1);
+                Glyph::Grid
+            }),
+            Item::Close => Some(Glyph::Exit),
+            Item::Next => Some(Glyph::Next),
+            _ => None,
+        };
+        if let Some(g) = control {
+            glyph(dc, &rect, g, color, f.dpi);
+            add_tip(&mut tips, f, t, collect_tips);
+            continue;
+        }
+        #[cfg(feature = "status")]
+        if let Some(status) = t.status {
+            status_glyph(dc, rect, status, color, f.dpi);
+            add_tip(&mut tips, f, t, collect_tips);
+            continue;
+        }
+        if matches!(t.kind, Item::Clock)
+            && matches!(f.clock_format, ClockFormat::YmdHm | ClockFormat::DmyHm)
+        {
+            if let Some((date, time)) = t
+                .label
+                .split_once(' ')
+                .filter(|(date, time)| date.len() >= 8 && time.contains(':'))
+            {
+                let mid = rect.top + (rect.bottom - rect.top) / 2;
+                let top = RECT {
+                    bottom: mid,
+                    ..rect
+                };
+                let lower = RECT { top: mid, ..rect };
+                centered_text(dc, top, time);
+                centered_text(dc, lower, date);
+                continue;
+            }
+        }
+        let is_task = matches!(t.kind, Item::Window(_) | Item::Pin(_));
+        let icon_only = is_task && matches!(f.style, WindowStyle::Icons);
+        if icon_only {
+            let px = scale(27, f.dpi)
+                .min(rect.right - rect.left - 2)
+                .min(rect.bottom - rect.top - 4)
+                .max(1);
+            let drawn = t.icon.as_ref().is_some_and(|icon| {
                 DrawIconEx(
                     dc,
                     rect.left + (rect.right - rect.left - px) / 2,
@@ -681,45 +1078,40 @@ unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandid
                     0,
                     null_mut(),
                     DI_NORMAL,
-                );
-                if let Target::Window(id) = t.hit.target {
-                    if collect_tips && clipped.len() < TIP_CAP && !t.label.is_empty() {
-                        clipped.push(TipCandidate {
-                            left: t.hit.left,
-                            right: t.hit.right,
-                            height: f.height,
-                            identity: id,
-                            label: t.label.clone(),
-                        });
-                    }
-                }
-                continue;
+                ) != 0
+            });
+            if !drawn {
+                glyph(dc, &rect, Glyph::Window, color, f.dpi);
             }
-            if let Some(ch) = t.label.chars().find(|ch| !ch.is_whitespace()) {
-                fallback.extend(ch.to_uppercase());
-            }
-            if fallback.is_empty() {
-                fallback.push('?');
-            }
-            shown = &fallback;
-            DT_CENTER
-        } else if matches!(t.kind, Item::Pin(_) | Item::Window(_) | Item::MenuTarget) {
+            add_tip(&mut tips, f, t, collect_tips);
+            continue;
+        }
+        let align = if is_task || matches!(t.kind, Item::MenuTarget) {
             rect.left += margin;
             rect.right -= margin;
-            if let Some(icon) = t.icon.as_ref() {
+            if is_task {
                 let px = scale(22, f.dpi).min(rect.bottom - rect.top - 2).max(1);
                 if rect.right - rect.left >= px + margin + 8 {
-                    DrawIconEx(
-                        dc,
-                        rect.left,
-                        rect.top + (rect.bottom - rect.top - px) / 2,
-                        icon.0,
-                        px,
-                        px,
-                        0,
-                        null_mut(),
-                        DI_NORMAL,
-                    );
+                    let icon_rect = RECT {
+                        right: rect.left + px,
+                        ..rect
+                    };
+                    let drawn = t.icon.as_ref().is_some_and(|icon| {
+                        DrawIconEx(
+                            dc,
+                            rect.left,
+                            rect.top + (rect.bottom - rect.top - px) / 2,
+                            icon.0,
+                            px,
+                            px,
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        ) != 0
+                    });
+                    if !drawn {
+                        glyph(dc, &icon_rect, Glyph::Window, color, f.dpi);
+                    }
                     rect.left += px + margin / 2;
                 }
             }
@@ -727,24 +1119,13 @@ unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandid
         } else {
             DT_CENTER
         };
-        let text = wide(shown);
-        if collect_tips && clipped.len() < TIP_CAP {
-            if let Target::Window(id) = t.hit.target {
-                let mut extent = zeroed();
-                let measured =
-                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent)
-                        != 0;
-                if !t.label.is_empty()
-                    && (icon_only || !measured || extent.cx > rect.right - rect.left)
-                {
-                    clipped.push(TipCandidate {
-                        left: t.hit.left,
-                        right: t.hit.right,
-                        height: f.height,
-                        identity: id,
-                        label: t.label.clone(),
-                    });
-                }
+        let text = wide(&t.label);
+        if collect_tips && is_task {
+            let mut extent = zeroed();
+            let measured =
+                GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent) != 0;
+            if matches!(t.kind, Item::Pin(_)) || !measured || extent.cx > rect.right - rect.left {
+                add_tip(&mut tips, f, t, true);
             }
         }
         if rect.right > rect.left && rect.bottom > rect.top {
@@ -761,7 +1142,7 @@ unsafe fn draw_contents(dc: HDC, f: &Frame, collect_tips: bool) -> Vec<TipCandid
         SelectObject(dc, prev);
     }
     SetBkMode(dc, bg);
-    clipped
+    tips
 }
 fn clear_painted() {
     PAINTED.set(Vec::new());
@@ -776,16 +1157,14 @@ fn apply_region(hwnd: HWND, w: i32, h: i32, radius: i32) -> io::Result<()> {
         // transparent pixels in an unsupported redirection surface.
         let radius = radius.min(w / 2).min(h / 2);
         if radius <= 0 {
+            // Full layout and extremely narrow dimensions must not retain
+            // the previous rounded region after a resize.
+            if SetWindowRgn(hwnd, null_mut(), 1) == 0 {
+                return Err(io::Error::last_os_error());
+            }
             return Ok(());
         }
-        let shape = CreateRoundRectRgn(
-            0,
-            0,
-            w.saturating_add(1),
-            h.saturating_add(1),
-            radius * 2,
-            radius * 2,
-        );
+        let shape = CreateRoundRectRgn(0, 0, w, h, radius * 2, radius * 2);
         if shape.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -861,7 +1240,7 @@ unsafe fn paint(hwnd: HWND) {
             let brush = GetStockObject(DC_BRUSH) as HBRUSH;
             SetDCBrushColor(dc, f.palette.bg);
             FillRect(dc, &client, brush);
-            draw_contents(dc, f, true)
+            draw_contents(dc, f, true, false)
         };
         // Publish targets only after a successful completed visual frame.
         PAINTED.set(f.tiles.iter().map(|v| v.hit).collect());
@@ -978,10 +1357,6 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             PostMessageW(h, REPOSITION, 0, 0);
             0
         }
-        CALLBACK if w == 1 => {
-            PostMessageW(h, REPOSITION, 0, 0);
-            0
-        }
         WM_DESTROY => {
             PostQuitMessage(0);
             0
@@ -1013,71 +1388,6 @@ impl Drop for OwnedWindow {
         TIP_QUEUED.set(false);
         PAINTED.set(Vec::new());
         HITS.set(VecDeque::new());
-    }
-}
-unsafe extern "system" fn reservation_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let owner = RESERVE_OWNER.get() as HWND;
-    if m == CALLBACK && w == 1 && !owner.is_null() {
-        PostMessageW(owner, REPOSITION, 0, 0);
-        return 0;
-    }
-    if m == WM_DISPLAYCHANGE && !owner.is_null() {
-        PostMessageW(owner, DISPLAY_CHANGE, 0, 0);
-        return 0;
-    }
-    DefWindowProcW(h, m, w, l)
-}
-struct Reservation {
-    hwnd: HWND,
-    _class: Class,
-}
-impl Reservation {
-    unsafe fn new(
-        owner: HWND,
-        inst: windows_sys::Win32::Foundation::HINSTANCE,
-    ) -> io::Result<Self> {
-        let class_name = wide("LiteShell.Reserve.v01");
-        let mut wc: WNDCLASSW = zeroed();
-        wc.hInstance = inst;
-        wc.lpfnWndProc = Some(reservation_proc);
-        wc.lpszClassName = class_name.as_ptr();
-        if RegisterClassW(&wc) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let class = Class(class_name, inst);
-        RESERVE_OWNER.set(owner as isize);
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            class.0.as_ptr(),
-            null(),
-            WS_POPUP,
-            0,
-            0,
-            1,
-            1,
-            null_mut(),
-            null_mut(),
-            inst,
-            null(),
-        );
-        if hwnd.is_null() {
-            RESERVE_OWNER.set(0);
-            return Err(io::Error::last_os_error());
-        }
-        // This HWND is never shown: it only negotiates the reservation; the
-        // independently positioned visible dock has real compact hit bounds.
-        Ok(Self {
-            hwnd,
-            _class: class,
-        })
-    }
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        RESERVE_OWNER.set(0);
-        unsafe {
-            DestroyWindow(self.hwnd);
-        }
     }
 }
 struct Class(Vec<u16>, windows_sys::Win32::Foundation::HINSTANCE);
@@ -1184,14 +1494,14 @@ struct Selection {
 }
 #[cfg(feature = "status")]
 struct StatusState {
-    label: String,
+    value: super::status::Reading,
     next: Instant,
 }
 #[cfg(feature = "status")]
 impl StatusState {
     fn new() -> Self {
         Self {
-            label: super::status::read_label(),
+            value: super::status::read_status(),
             next: Instant::now() + Duration::from_secs(15),
         }
     }
@@ -1200,11 +1510,11 @@ impl StatusState {
             return false;
         }
         self.next = Instant::now() + Duration::from_secs(15);
-        let next = super::status::read_label();
-        if next == self.label {
+        let next = super::status::read_status();
+        if next == self.value {
             false
         } else {
-            self.label = next;
+            self.value = next;
             true
         }
     }
@@ -1319,14 +1629,23 @@ impl<'a> Ui<'a> {
             status: status && !self.launcher_open,
         }
     }
-    fn update(&mut self, h: HWND, c: &Context, edge: Edge, ab: Option<&AppBar>) -> io::Result<()> {
+    fn update(
+        &mut self,
+        h: HWND,
+        c: &Context,
+        edge: Edge,
+        guard: Option<&Replacement>,
+    ) -> io::Result<()> {
         self.normalize(c);
-        let d = dpi(h);
-        let bounds = area(ab)?;
-        if ab.is_some() && bounds.3 - bounds.1 < reserve_height(self.layout, d, self.density) {
-            return Err(fail("negotiated appbar area is smaller than the dock"));
+        if guard.is_some_and(|g| !g.healthy()) {
+            return Err(fail("replacement work area ownership changed"));
         }
-        let gap = effective_gap(self.layout, d, self.density, ab.is_some());
+        let d = dpi(h);
+        let bounds = area(guard)?;
+        if guard.is_some() && bounds.3 - bounds.1 < reserve_height(self.layout, d, self.density) {
+            return Err(fail("reserved work area is smaller than the dock"));
+        }
+        let gap = effective_gap(self.layout, d, self.density, guard.is_some());
         let cap = (bounds.2 - bounds.0 - gap * 2).max(1);
         if self.selection.is_some() && menu(cap, d, self.density).is_none() {
             self.selection = None;
@@ -1418,6 +1737,7 @@ impl<'a> Ui<'a> {
         }
         let foreground = unsafe { GetForegroundWindow() } as isize;
         let mut budget = ICONS_PER_FRAME;
+        let mut extractions = 1usize;
         let mut visible = 0;
         self.icons_pending = false;
         let mut tiles = Vec::new();
@@ -1430,15 +1750,26 @@ impl<'a> Ui<'a> {
             let mut icon = None;
             let mut active = false;
             let (target, label) = match kind {
-                Item::Files => (Target::Files, "Files".into()),
+                Item::Files => (Target::Files, "Open files".into()),
                 Item::Launcher => (
                     Target::LaunchMenu,
-                    if self.launcher_open { "Back" } else { "Quick" }.into(),
+                    if self.launcher_open {
+                        "Back"
+                    } else {
+                        "Quick launch"
+                    }
+                    .into(),
                 ),
                 Item::Pin(i) => {
                     let Some(pin) = self.pins.get(i) else {
                         continue;
                     };
+                    if visible < VISIBLE_ICON_CAP {
+                        icon =
+                            self.icons
+                                .pin(i, &pin.path, &mut extractions, &mut self.icons_pending);
+                        visible += 1;
+                    }
                     (Target::Pin(i), pin.label.clone())
                 }
                 Item::Window(i) => {
@@ -1447,7 +1778,12 @@ impl<'a> Ui<'a> {
                     };
                     let id = Identity::from(w);
                     if visible < VISIBLE_ICON_CAP {
-                        icon = self.icons.get(id, &mut budget, &mut self.icons_pending);
+                        icon = self.icons.get(
+                            id,
+                            &mut budget,
+                            &mut extractions,
+                            &mut self.icons_pending,
+                        );
                         visible += 1;
                     }
                     active = w.id == foreground;
@@ -1456,17 +1792,17 @@ impl<'a> Ui<'a> {
                         labels.get_mut(i).map(std::mem::take).unwrap_or_default(),
                     )
                 }
-                Item::Next => (Target::More, ">".into()),
+                Item::Next => (Target::More, "More windows / pins".into()),
                 Item::Clock => (Target::None, c.state.clock.clone()),
                 #[cfg(feature = "status")]
                 Item::Status => (
-                    Target::None,
+                    Target::Status,
                     self.status
                         .as_ref()
-                        .map(|v| v.label.clone())
+                        .map(|v| v.value.tooltip())
                         .unwrap_or_default(),
                 ),
-                Item::Close => (Target::Exit, "Exit".into()),
+                Item::Close => (Target::Exit, "Exit lite-shell".into()),
                 Item::MenuTarget => (
                     Target::None,
                     selected
@@ -1499,6 +1835,12 @@ impl<'a> Ui<'a> {
                 kind,
                 label,
                 active,
+                #[cfg(feature = "status")]
+                status: if matches!(kind, Item::Status) {
+                    self.status.as_ref().map(|s| s.value)
+                } else {
+                    None
+                },
             });
         }
         FRAME.set(Some(Frame {
@@ -1510,6 +1852,7 @@ impl<'a> Ui<'a> {
             radius: dock::rounding(self.layout, d),
             dark: self.dark,
             style: self.style,
+            clock_format: self.clock_format,
         }));
         unsafe {
             InvalidateRect(h, null(), 0);
@@ -1581,10 +1924,9 @@ fn work_area() -> io::Result<(i32, i32, i32, i32)> {
         Ok((work.left, work.top, work.right, work.bottom))
     }
 }
-fn area(ab: Option<&AppBar>) -> io::Result<(i32, i32, i32, i32)> {
-    if let Some(ab) = ab {
-        ab.bounds()
-            .ok_or_else(|| fail("appbar did not provide reserved bounds"))
+fn area(guard: Option<&Replacement>) -> io::Result<(i32, i32, i32, i32)> {
+    if let Some(g) = guard {
+        Ok(g.reserved_bounds())
     } else {
         work_area()
     }
@@ -1592,13 +1934,13 @@ fn area(ab: Option<&AppBar>) -> io::Result<(i32, i32, i32, i32)> {
 fn effective_gap(layout: DockLayout, dpi: u32, density: Density, reserved: bool) -> i32 {
     let margin = dock::margin(layout, dpi);
     if reserved {
-        margin.min((256 - scaled(dpi, density)) / 2)
+        margin.min((512 - scaled(dpi, density)) / 2)
     } else {
         margin
     }
 }
 fn reserve_height(layout: DockLayout, dpi: u32, density: Density) -> i32 {
-    (scaled(dpi, density) + 2 * effective_gap(layout, dpi, density, true)).clamp(1, 256)
+    (scaled(dpi, density) + 2 * effective_gap(layout, dpi, density, true)).clamp(1, 512)
 }
 #[allow(clippy::too_many_arguments)] // explicit startup options, no hidden global config
 pub fn run(
@@ -1697,36 +2039,23 @@ pub fn run(
             return Err(io::Error::last_os_error());
         }
         // Arm taskbar restoration prior to reserving work area, and always
-        // drop AppBar registration before explicitly restoring native taskbars.
-        let guard = if replace {
-            Some(Replacement::arm(hide_secondary)?)
-        } else {
-            None
-        };
-        let reservation = if replace {
-            Some(Reservation::new(h, inst)?)
-        } else {
-            None
-        };
+        // the watchdog restores its exact work-area snapshot and native taskbar.
         let bottom = matches!(edge, Edge::Bottom);
         let mut current_dpi = dpi(h);
-        let mut height = reserve_height(layout, current_dpi, density);
-        let mut ab = None;
+        let reserved_height = reserve_height(layout, current_dpi, density);
+        // The watchdog owns SPI_SETWORKAREA and exact recovery of both
+        // previous work area and tray visibility. No second reservation API.
+        let guard = if replace {
+            Some(Replacement::arm(hide_secondary, bottom, reserved_height)?)
+        } else {
+            None
+        };
         let result = (|| -> io::Result<()> {
             if guard.as_ref().is_some_and(|g| !g.healthy()) {
                 return Err(fail("replacement topology changed before reservation"));
             }
             if replace {
-                let reserve = reservation
-                    .as_ref()
-                    .ok_or_else(|| fail("missing reservation window"))?;
-                ab = Some(AppBar::register(
-                    reserve.hwnd as isize,
-                    height,
-                    CALLBACK,
-                    bottom,
-                )?);
-                ui.update(h, &c, edge, ab.as_ref())?;
+                ui.update(h, &c, edge, guard.as_ref())?;
             }
             let mut msg = zeroed();
             loop {
@@ -1750,7 +2079,7 @@ pub fn run(
                             KillTimer(h, REFRESH);
                             hooks.acknowledge();
                             refresh_windows(&mut c, &mut ui);
-                            ui.update(h, &c, edge, ab.as_ref())?;
+                            ui.update(h, &c, edge, guard.as_ref())?;
                             continue;
                         }
                         WM_TIMER if msg.wParam == HEALTH => {
@@ -1790,7 +2119,7 @@ pub fn run(
                                 || status_changed
                             {
                                 c.state.clock = t;
-                                ui.update(h, &c, edge, ab.as_ref())?;
+                                ui.update(h, &c, edge, guard.as_ref())?;
                             }
                             module
                                 .on_event(&Event::Tick, &mut c)
@@ -1810,45 +2139,30 @@ pub fn run(
                         }
                         GLASS_OFF => {
                             glass_off(h, dark)?;
-                            ui.update(h, &c, edge, ab.as_ref())?;
+                            ui.update(h, &c, edge, guard.as_ref())?;
                             continue;
                         }
                         REPOSITION | DISPLAY_CHANGE => {
-                            // Never try to renegotiate a replacement across a
-                            // display change. Honor the independent watchdog,
-                            // drop AppBar first, and restore native taskbars.
                             if replace
                                 && (msg.message == DISPLAY_CHANGE
                                     || guard.as_ref().is_some_and(|g| !g.healthy()))
                             {
-                                return Err(fail("display changed: replacement stopped; restart to apply topology"));
+                                return Err(fail(
+                                    "display/work area changed: replacement stopped; restart",
+                                ));
                             }
                             tips.hide();
                             let d = dpi(h);
+                            if replace && reserve_height(layout, d, density) != reserved_height {
+                                return Err(fail(
+                                    "DPI changed reserved height: replacement restored; restart",
+                                ));
+                            }
                             if current_dpi != d {
                                 current_dpi = d;
                                 font.set(d, density);
                             }
-                            let new_h = reserve_height(layout, d, density);
-                            if height != new_h {
-                                height = new_h;
-                                if replace {
-                                    drop(ab.take());
-                                    let reserve = reservation
-                                        .as_ref()
-                                        .ok_or_else(|| fail("missing reservation window"))?;
-                                    ab = Some(AppBar::register(
-                                        reserve.hwnd as isize,
-                                        height,
-                                        CALLBACK,
-                                        bottom,
-                                    )?);
-                                }
-                            }
-                            if let Some(a) = ab.as_ref() {
-                                a.reposition()?;
-                            }
-                            ui.update(h, &c, edge, ab.as_ref())?;
+                            ui.update(h, &c, edge, guard.as_ref())?;
                             continue;
                         }
                         CLICK => {
@@ -1920,14 +2234,14 @@ pub fn run(
                                 }
                                 (Button::Right, Target::Window(id)) => {
                                     if c.state.windows.iter().any(|w| matches_window(w, id)) {
-                                        let bounds = area(ab.as_ref())?;
+                                        let bounds = area(guard.as_ref())?;
                                         let width = (bounds.2
                                             - bounds.0
                                             - 2 * effective_gap(
                                                 layout,
                                                 dpi(h),
                                                 density,
-                                                ab.is_some(),
+                                                guard.is_some(),
                                             ))
                                         .max(1);
                                         if menu(width, dpi(h), density).is_some() {
@@ -1998,7 +2312,7 @@ pub fn run(
                             if refresh_after_action && SetTimer(h, REFRESH, 65, None) == 0 {
                                 return Err(io::Error::last_os_error());
                             }
-                            ui.update(h, &c, edge, ab.as_ref())?;
+                            ui.update(h, &c, edge, guard.as_ref())?;
                             continue;
                         }
                         _ => {}
@@ -2011,8 +2325,6 @@ pub fn run(
         })();
         tips.hide();
         ShowWindow(h, SW_HIDE);
-        drop(ab.take());
-        drop(reservation);
         let restore = if let Some(g) = guard {
             g.finish()
         } else {

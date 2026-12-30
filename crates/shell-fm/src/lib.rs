@@ -367,16 +367,19 @@ pub mod model {
         pub selection: u32,
         pub selected_text: u32,
     }
+    pub const fn colorref_rgb(rgb: u32) -> u32 {
+        ((rgb & 0xff0000) >> 16) | (rgb & 0x00ff00) | ((rgb & 0xff) << 16)
+    }
     pub fn palette(theme: FmTheme) -> Palette {
         match theme {
             FmTheme::Dark => Palette {
-                background: 0x101318,
-                surface: 0x171c24,
-                raised: 0x252b35,
-                pressed: 0x334154,
-                border: 0x414b5b,
-                text: 0xf1f4f8,
-                muted: 0xa7b6c8,
+                background: 0x202020,
+                surface: 0x1e2025,
+                raised: 0x26282e,
+                pressed: 0x333842,
+                border: 0x383c45,
+                text: 0xd8dce3,
+                muted: 0xa8afba,
                 accent: 0x79c0ff,
                 selection: 0x234b70,
                 selected_text: 0xf6faff,
@@ -408,21 +411,113 @@ pub mod model {
         })
     }
     pub fn view_cells(e: &Entry) -> [String; 3] {
-        let prefix = match e.kind {
-            Kind::Dir => "[DIR] ",
-            Kind::File => "",
-            Kind::Blocked => "[skip] ",
+        let size = match e.kind {
+            Kind::File => e.size.map(size_text).unwrap_or_else(|| "--".into()),
+            Kind::Dir => "Folder".into(),
+            Kind::Blocked => "--".into(),
         };
-        let size = if e.kind == Kind::File {
-            e.size.map(size_text).unwrap_or_else(|| "--".into())
+        [label(&e.name), size, modified_text(e.modified)]
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct BoxRect {
+        pub x: i32,
+        pub y: i32,
+        pub w: i32,
+        pub h: i32,
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct FmLayout {
+        pub first: [BoxRect; 7],
+        pub second: [BoxRect; 7],
+        pub list: BoxRect,
+        pub status: BoxRect,
+        pub columns: [i32; 3],
+        pub compact: bool,
+    }
+    /// Pixel layout for exactly two toolbar rows. Width reduction changes
+    /// button captions/widths, not the actions available in their menus.
+    pub fn fm_layout(width: i32, height: i32, dpi: u32) -> Option<FmLayout> {
+        let dpi = dpi.clamp(96, 768) as i32;
+        let u = |n: i32| n * dpi / 96;
+        if width < u(410) || height < u(182) {
+            return None;
+        }
+        let margin = u(8);
+        let gap = u(4);
+        let row_h = u(26);
+        let compact = width < u(650);
+        let filter = (width / 4).clamp(u(84), u(220));
+        let nav = [
+            u(30),
+            u(30),
+            u(30),
+            u(60),
+            width - 2 * margin - 6 * gap - 3 * u(30) - u(60) - u(42) - filter,
+            u(42),
+            filter,
+        ];
+        let buttons = (if compact {
+            [44, 58, 50, 49, 55, 58, 54]
         } else {
-            "--".into()
+            [58, 120, 74, 82, 82, 76, 96]
+        })
+        .map(u);
+        let mut first = [BoxRect::default(); 7];
+        let mut second = first;
+        let mut x = margin;
+        for (i, w) in nav.into_iter().enumerate() {
+            first[i] = BoxRect {
+                x,
+                y: margin,
+                w,
+                h: row_h,
+            };
+            x += w + gap;
+        }
+        x = margin;
+        for (i, w) in buttons.into_iter().enumerate() {
+            second[i] = BoxRect {
+                x,
+                y: margin + row_h + gap,
+                w,
+                h: row_h,
+            };
+            x += w + gap;
+        }
+        let status = BoxRect {
+            x: margin,
+            y: height - u(24) - margin,
+            w: width - 2 * margin,
+            h: u(24),
         };
-        [
-            format!("{prefix}{}", label(&e.name)),
-            size,
-            modified_text(e.modified),
-        ]
+        let top = margin + 2 * row_h + 2 * gap;
+        let list = BoxRect {
+            x: margin,
+            y: top,
+            w: width - 2 * margin,
+            h: status.y - top - gap,
+        };
+        // Reserve room for the native vertical scrollbar; retain useful name
+        // width at small client sizes without shrinking the metadata headings.
+        let cols_total = (list.w - u(22)).max(u(300));
+        let size = u(86);
+        let modified = u(if compact { 140 } else { 160 });
+        Some(FmLayout {
+            first,
+            second,
+            list,
+            status,
+            columns: [cols_total - size - modified, size, modified],
+            compact,
+        })
+    }
+    pub fn entry_icon(kind: Kind) -> i32 {
+        match kind {
+            Kind::Dir => 0,
+            Kind::File => 1,
+            Kind::Blocked => 2,
+        }
     }
     #[derive(Debug, PartialEq, Eq)]
     pub struct FmArgs {
@@ -1254,7 +1349,7 @@ path = 'D:\'
                 ["Tài liệu.PDF", "1.5 KiB", "1970-01-01 00:00"]
             );
             let dir = Entry::new("Folder".into(), Kind::Dir, Some(999), None);
-            assert_eq!(view_cells(&dir), ["[DIR] Folder", "--", "--"]);
+            assert_eq!(view_cells(&dir), ["Folder", "Folder", "--"]);
             let sort = sort_from_column(Sort::default(), 0).unwrap();
             assert_eq!(sort.key, SortKey::Name);
             assert!(sort.descending);
@@ -1293,6 +1388,44 @@ path = 'D:\'
                     assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
                 }
             }
+        }
+
+        #[test]
+        fn compact_two_rows_fit_reference_sizes() {
+            for w in [900, 1024, 1280, 1920] {
+                for dpi in [96, 120, 144, 192] {
+                    let client = w - 16 * dpi as i32 / 96;
+                    let l = fm_layout(client, 720, dpi).unwrap();
+                    for row in [l.first, l.second] {
+                        for b in row {
+                            assert!(b.w > 0 && b.h > 0 && b.x >= 0 && b.x + b.w <= client);
+                        }
+                        assert!(row
+                            .windows(2)
+                            .all(|pair| pair[0].x + pair[0].w <= pair[1].x));
+                    }
+                    assert!(l.first[0].y + l.first[0].h < l.second[0].y);
+                    assert!(l.second[0].y + l.second[0].h < l.list.y);
+                    assert!(l.list.y + l.list.h < l.status.y);
+                    assert_eq!(l.status.h, 24 * dpi as i32 / 96);
+                    assert!(l.columns.iter().all(|w| *w > 0));
+                }
+            }
+            assert!(fm_layout(200, 200, 96).is_none());
+        }
+        #[test]
+        fn neutral_palette_and_glyph_kinds() {
+            let dark = palette(FmTheme::Dark);
+            assert_eq!(dark.surface, 0x1e2025);
+            assert_eq!(dark.raised, 0x26282e);
+            assert_eq!(dark.text, 0xd8dce3);
+            assert_eq!(dark.border, 0x383c45);
+            assert_eq!(colorref_rgb(dark.surface), 0x25201e);
+            assert_eq!(colorref_rgb(dark.raised), 0x2e2826);
+            assert_eq!(colorref_rgb(dark.text), 0xe3dcd8);
+            assert_eq!(entry_icon(Kind::Dir), 0);
+            assert_eq!(entry_icon(Kind::File), 1);
+            assert_eq!(entry_icon(Kind::Blocked), 2);
         }
     }
 }
