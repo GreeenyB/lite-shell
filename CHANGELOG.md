@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+- Correct watchdog transport: no mixed kernel peek and buffered standard-input reads. Phase-aware bounded pipe protocol and subprocess regression tests. Preserve authenticated pre-mutation journal, exact work-area ownership and fail-closed restoration.
+- FM path/address synchronization, clearer validation, ASCII Filter cue, neutral edit/drive border and own icon.
+- Dock translucent tint and exact shape, compact edge/rim and DPI 200% geometry. No independent dock backdrop; FM Mica unaffected.
+- Windows visual, actual replacement and RAM checks remain separate from build/portable tests.
+
 ## 0.7.0
 
 - Replace stacked AppBar reservation with guarded primary-monitor work-area transaction; exact physical snapshot/readback, bounded session recovery record and conservative restore without persistent system profile writes.

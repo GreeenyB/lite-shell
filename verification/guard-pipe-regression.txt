@@ -1,0 +1,15 @@
+   Compiling shell-platform v0.7.1 (<project>/crates/shell-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running tests/guard_pipe.rs (target/debug/build/shell-platform/d79a4700c9f90c42/out/guard_pipe-d79a4700c9f90c42)
+
+running 7 tests
+test real_process_lost_active_requires_cleanup ... ok
+test real_process_eof_before_go_never_enters ... ok
+test real_process_coalesced_request ... ok
+test real_process_malformed_request_and_ready_fail_closed ... ok
+test real_process_snapshot_rejected_or_wrong_go_never_enters ... ok
+test real_process_fragmented_request ... ok
+test real_process_early_exit_and_portable_timeout_adapter ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+

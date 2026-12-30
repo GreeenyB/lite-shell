@@ -1,3 +1,5 @@
 $ cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-    Checking shell-platform v0.7.0 (<project>/crates/shell-platform)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+    Checking shell-platform v0.7.1 (<project>/crates/shell-platform)
+    Checking shell-app v0.7.1 (<project>/crates/shell-app)
+    Checking shell-bar v0.7.1 (<project>/crates/shell-bar)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s

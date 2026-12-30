@@ -7,6 +7,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::{
         Controls::*,
+        Input::KeyboardAndMouse::GetFocus,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -71,6 +72,7 @@ impl SkinGuard {
 }
 impl Drop for SkinGuard {
     fn drop(&mut self) {
+        INPUT_FRAMES.with(|f| f.set([None; 3]));
         ACTIVE.with(|c| c.set(None));
         HEADER_HWND.with(|c| c.set(null_mut()));
         LIST_HWND.with(|c| c.set(null_mut()));
@@ -511,9 +513,54 @@ fn glyph_bitmap(sz: i32, kind: i32) -> io::Result<HBITMAP> {
     }
     Ok(bitmap)
 }
+
+#[derive(Clone, Copy)]
+pub struct InputFrame {
+    pub hwnd: HWND,
+    pub rect: RECT,
+}
+thread_local! {static INPUT_FRAMES:Cell<[Option<InputFrame>;3]>=const{Cell::new([None;3])};}
+pub fn set_input_frames(root: HWND, frames: [Option<InputFrame>; 3]) {
+    INPUT_FRAMES.with(|f| f.set(frames));
+    invalidate_frames(root);
+}
+pub fn invalidate_frames(root: HWND) {
+    // Only the low-cost parent surface is invalidated; native children retain
+    // their own text/caret paint, protected by WS_CLIPCHILDREN.
+    unsafe {
+        InvalidateRect(root, std::ptr::null(), 0);
+    }
+}
+unsafe fn paint_input_frames(root: HWND, s: Skin) -> LRESULT {
+    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let dc = unsafe { BeginPaint(root, &mut ps) };
+    if !dc.is_null() {
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        let focus = unsafe { GetFocus() };
+        unsafe {
+            if GetClientRect(root, &mut client) != 0 {
+                FillRect(dc, &client, s.bg);
+            }
+            for frame in INPUT_FRAMES.with(Cell::get).into_iter().flatten() {
+                if IsWindowVisible(frame.hwnd) == 0 {
+                    continue;
+                }
+                FillRect(dc, &frame.rect, s.surface);
+                let focused =
+                    focus == frame.hwnd || (!focus.is_null() && IsChild(frame.hwnd, focus) != 0);
+                FrameRect(dc, &frame.rect, if focused { s.accent } else { s.border });
+            }
+        }
+        unsafe {
+            EndPaint(root, &ps);
+        }
+    }
+    0
+}
 pub unsafe fn message(root: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let s = ACTIVE.with(Cell::get)?;
     match m {
+        WM_PAINT => Some(unsafe { paint_input_frames(root, s) }),
         WM_ERASEBKGND => {
             let mut r: RECT = unsafe { std::mem::zeroed() };
             if unsafe { GetClientRect(root, &mut r) } != 0 {

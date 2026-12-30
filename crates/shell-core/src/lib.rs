@@ -83,7 +83,7 @@ pub enum WindowStyle {
     Labels,
 }
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.7.0 default configuration\n",
+    "# lite-shell 0.7.1 default configuration\n",
     "theme = \"dark\"\n",
     "edge = \"bottom\"\n",
     "glass = true\n",

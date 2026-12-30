@@ -1,0 +1,2 @@
+// Icon only; the MSVC linker supplies the manifest separately.
+101 ICON "lite-fm.ico"

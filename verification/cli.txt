@@ -1,5 +1,5 @@
-lite-shell 0.7.0
-lite-shell 0.7.0
+lite-shell 0.7.1
+lite-shell 0.7.1
   --try                overlay; native taskbar stays visible (default)
   --replace-bar        temporary primary tray replacement; guarded work area
   --restore            restore the running session or perform safe recovery

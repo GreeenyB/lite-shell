@@ -12,14 +12,20 @@
 //! - Only the authenticated recovery transaction may set the transient
 //!   primary work area. No AppBar, persistent profile flag or registry write.
 use crate::edges::owner_matches;
-use crate::policy::{allows_class, handshake_tag, parse_handshake, valid_ready};
+use crate::guard_protocol::{self as protocol, Ready, Request, MAX_FRAME};
+use crate::policy::{allows_class, valid_ready};
 use crate::topology::{canonical, Monitor, MAX_MONITORS};
 use std::{
     ffi::{c_void, OsString},
+    fs::File,
     io::{self, Read, Write},
     mem::{size_of, zeroed},
-    os::windows::{ffi::OsStringExt, io::AsRawHandle, process::CommandExt},
-    process::{Child, ChildStdin, Command, Stdio},
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle},
+        process::CommandExt,
+    },
+    process::{Child, Command, Stdio},
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -28,9 +34,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
-    Storage::FileSystem::{GetDriveTypeW, GetFileType},
+    Storage::FileSystem::{GetDriveTypeW, GetFileType, ReadFile, WriteFile, FILE_TYPE_PIPE},
     System::{
-        Console::*, Pipes::PeekNamedPipe, SystemInformation::GetWindowsDirectoryW, Threading::*,
+        Console::*,
+        Pipes::{CreatePipe, PeekNamedPipe},
+        SystemInformation::GetWindowsDirectoryW,
+        Threading::*,
     },
     UI::{HiDpi::*, WindowsAndMessaging::*},
 };
@@ -427,32 +436,134 @@ fn open_event(name: &str, access: u32) -> io::Result<Kernel> {
     let name = wide(name);
     Kernel::new(unsafe { OpenEventW(access, 0, name.as_ptr()) })
 }
+// Explicit synchronous pipes avoid two incompatible transport layers:
+// Rust Stdin is internally buffered, and std ChildStdout/ChildStdin may
+// use asynchronous (OVERLAPPED) handles. Never mix either with raw peek/read.
+fn sync_pipe() -> io::Result<(Kernel, Kernel)> {
+    let mut r = null_mut();
+    let mut w = null_mut();
+    // Null SECURITY_ATTRIBUTES: parent endpoints are non-inheritable.
+    // Per-phase maximum frame 515 bytes; request a 4096-byte buffer
+    // (Windows treats nSize as a hint). The cooperative peer reads each
+    // frame before sending the next; no arbitrary or unbounded writes.
+    win(unsafe { CreatePipe(&mut r, &mut w, null(), 4096) })?;
+    Ok((Kernel::new(r)?, Kernel::new(w)?))
+}
+fn child_stdio(k: Kernel) -> Stdio {
+    // Transfer only the designated child-end handle. Rust Command supplies
+    // its inheritable duplicate; Command drops immediately after spawn.
+    let h = k.0;
+    std::mem::forget(k);
+    Stdio::from(unsafe { File::from_raw_handle(h as _) })
+}
 fn pipe_bytes(h: HANDLE) -> io::Result<usize> {
     let mut n = 0;
     win(unsafe { PeekNamedPipe(h, null_mut(), 0, null_mut(), &mut n, null_mut()) })?;
     Ok(n as usize)
 }
-fn read_by<T: AsRawHandle + Read>(r: &mut T, mut buf: &mut [u8], until: Instant) -> io::Result<()> {
-    while !buf.is_empty() {
-        if Instant::now() >= until {
+fn peer_exit(peer: HANDLE) -> Option<u32> {
+    if peer.is_null() || unsafe { WaitForSingleObject(peer, 0) } != WAIT_OBJECT_0 {
+        return None;
+    }
+    let mut code = 0;
+    (unsafe { GetExitCodeProcess(peer, &mut code) } != 0).then_some(code)
+}
+fn phase<T>(name: &str, peer: HANDLE, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| {
+        let suffix = peer_exit(peer).map_or_else(String::new, |code| {
+            format!(" (peer exit code 0x{code:08x})")
+        });
+        io::Error::new(e.kind(), format!("{name}: {e}{suffix}"))
+    })
+}
+fn pipe_read_error(e: io::Error) -> io::Error {
+    if matches!(e.raw_os_error(), Some(109 | 232 | 233)) {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("private pipe closed: {e}"),
+        )
+    } else {
+        e
+    }
+}
+struct PipeReader {
+    h: HANDLE,
+    peer: HANDLE,
+    stop: HANDLE,
+    until: Instant,
+}
+impl Read for PipeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if !self.stop.is_null() && unsafe { WaitForSingleObject(self.stop, 0) } != WAIT_TIMEOUT
+            {
+                return Err(problem("watchdog handshake cancelled"));
+            }
+            if Instant::now() >= self.until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "watchdog handshake expired",
+                ));
+            }
+            let available = pipe_bytes(self.h).map_err(pipe_read_error)?;
+            if available > 0 {
+                // Sole reader. Exactly the lesser of available bytes and
+                // remaining frame size; ReadFile can't read ahead or wait
+                // for bytes held only in a separate user-space buffer.
+                let k = available.min(buf.len()).min(MAX_FRAME);
+                let mut got = 0;
+                win(unsafe { ReadFile(self.h, buf.as_mut_ptr(), k as u32, &mut got, null_mut()) })
+                    .map_err(pipe_read_error)?;
+                if got == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "private pipe reached EOF",
+                    ));
+                }
+                if got as usize > k {
+                    return Err(problem("invalid private pipe read count"));
+                }
+                return Ok(got as usize);
+            }
+            if peer_exit(self.peer).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "peer exited before next protocol frame",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+struct PipeWriter(HANDLE);
+impl Write for PipeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = buf.len().min(MAX_FRAME);
+        let mut written = 0;
+        win(unsafe { WriteFile(self.0, buf.as_ptr(), n as u32, &mut written, null_mut()) })
+            .map_err(pipe_read_error)?;
+        if written == 0 {
             return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "watchdog handshake expired",
+                io::ErrorKind::WriteZero,
+                "private pipe zero-byte write",
             ));
         }
-        let n = pipe_bytes(r.as_raw_handle() as HANDLE)?;
-        if n == 0 {
-            thread::sleep(Duration::from_millis(10));
-            continue;
+        if written as usize > n {
+            return Err(problem("invalid private pipe write count"));
         }
-        let k = n.min(buf.len());
-        let n = r.read(&mut buf[..k])?;
-        if n == 0 {
-            return Err(problem("watchdog pipe closed"));
-        }
-        buf = &mut buf[n..];
+        Ok(written as usize)
     }
-    Ok(())
+    // Synchronous WriteFile has already transferred to the kernel pipe.
+    // FlushFileBuffers may block on the reader: no buffered flush here.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 fn restore_windows(items: &[Tray]) -> io::Result<()> {
     // Do not let a hung Explorer block graceful shutdown indefinitely; try every bar.
@@ -525,83 +636,69 @@ impl Drop for Undo<'_> {
     }
 }
 
-fn reply_error(writer: &mut impl Write, error: &io::Error) {
-    let msg = error.to_string();
-    let n = msg.len().min(512);
-    let _ = writer.write_all(b"E");
-    let _ = writer.write_all(&(n as u16).to_le_bytes());
-    let _ = writer.write_all(&msg.as_bytes()[..n]);
-    let _ = writer.flush();
-}
-fn read_status<R: AsRawHandle + Read>(r: &mut R, expected: u8, until: Instant) -> io::Result<()> {
-    let mut tag = [0];
-    read_by(r, &mut tag, until)?;
-    if tag == [expected] {
-        return Ok(());
-    }
-    if tag == *b"E" {
-        let mut n = [0; 2];
-        read_by(r, &mut n, until)?;
-        let n = u16::from_le_bytes(n) as usize;
-        if n > 512 {
-            return Err(problem("invalid watchdog diagnostic"));
-        }
-        let mut msg = vec![0; n];
-        read_by(r, &mut msg, until)?;
-        return Err(io::Error::other(format!(
-            "watchdog: {}",
-            String::from_utf8_lossy(&msg)
-        )));
-    }
-    Err(problem("invalid watchdog status"))
-}
 /// Authenticated guard owns recovery journal and the only normal SETWORKAREA
 /// path. Parent receives a READY snapshot before allowing the guard to mutate.
 pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
-    verify_parent_id(parent_pid)?;
-    let parent = Kernel::new(unsafe {
-        OpenProcess(SYNC | PROCESS_QUERY_LIMITED_INFORMATION, 0, parent_pid)
-    })?;
-    if image(parent.0)? != image(unsafe { GetCurrentProcess() })? {
-        return Err(problem("unexpected watchdog parent image"));
-    }
-    let name = wide(SINGLE);
-    let _lease = Kernel::new(unsafe { OpenMutexW(SYNC, 0, name.as_ptr()) })?;
-    let stop = open_event(STOP, SYNC)?;
-    let name = wide(ACK);
-    unsafe {
-        SetLastError(ERROR_SUCCESS);
-    }
-    let raw = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
-    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    let ack = Kernel::new(raw)?;
-    if existed {
-        return Err(problem("previous recovery confirmation is still in use"));
-    }
-    let mut input = io::stdin();
-    let mut writer = io::stdout();
-    if unsafe { GetFileType(input.as_raw_handle() as _) } != 3
-        || unsafe { GetFileType(writer.as_raw_handle() as _) } != 3
+    // Borrowed child ends of our parent's explicit sync pipes; no buffered
+    // standard-stream reader/writer and no ownership transfer/close here.
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if input.is_null()
+        || output.is_null()
+        || unsafe { GetFileType(input) } != FILE_TYPE_PIPE
+        || unsafe { GetFileType(output) } != FILE_TYPE_PIPE
     {
-        return Err(problem("private pipes required"));
+        return Err(problem("private synchronous watchdog pipes required"));
     }
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut hello = [0; 4];
-    read_by(&mut input, &mut hello, deadline)?;
-    if parse_handshake(&hello) != Some(false) {
-        return Err(problem("primary-only watchdog protocol required"));
-    }
-    let mut request = [0u8; 5];
-    read_by(&mut input, &mut request, deadline)?;
-    let bottom = match request[0] {
-        0 => false,
-        1 => true,
-        _ => return Err(problem("invalid dock edge")),
+    let mut writer = PipeWriter(output);
+    let auth = (|| -> io::Result<(Kernel, Kernel, Kernel, Kernel)> {
+        verify_parent_id(parent_pid)?;
+        let parent = Kernel::new(unsafe {
+            OpenProcess(SYNC | PROCESS_QUERY_LIMITED_INFORMATION, 0, parent_pid)
+        })?;
+        if image(parent.0)? != image(unsafe { GetCurrentProcess() })? {
+            return Err(problem("unexpected watchdog parent image"));
+        }
+        let name = wide(SINGLE);
+        let lease = Kernel::new(unsafe { OpenMutexW(SYNC, 0, name.as_ptr()) })?;
+        let stop = open_event(STOP, SYNC)?;
+        let name = wide(ACK);
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+        }
+        let raw = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let ack = Kernel::new(raw)?;
+        if existed {
+            return Err(problem("previous recovery confirmation is still in use"));
+        }
+        Ok((parent, lease, stop, ack))
+    })();
+    let (parent, _lease, stop, ack) = match auth {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = protocol::write_error(&mut writer, &e);
+            return Err(e);
+        }
     };
-    let height = i32::from_le_bytes(request[1..5].try_into().unwrap());
-    if !(1..=512).contains(&height) {
-        return Err(problem("invalid dock reservation height"));
-    }
+    let request = phase(
+        "read request",
+        parent.0,
+        Request::read_from(&mut PipeReader {
+            h: input,
+            peer: parent.0,
+            stop: stop.0,
+            until: Instant::now() + Duration::from_secs(6),
+        }),
+    );
+    let request = match request {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = protocol::write_error(&mut writer, &e);
+            return Err(e);
+        }
+    };
+    let Request { bottom, height } = request;
     let preflight = (|| -> io::Result<(Tray, Journal)> {
         require_pm_v2()?;
         let topology = DisplayTopology::capture()?;
@@ -618,7 +715,7 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     let (t, journal) = match preflight {
         Ok(x) => x,
         Err(e) => {
-            reply_error(&mut writer, &e);
+            let _ = protocol::write_error(&mut writer, &e);
             return Err(e);
         }
     };
@@ -628,18 +725,35 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
         touched: false,
         ack: &ack,
     };
-    writer.write_all(b"R")?;
-    writer.write_all(&(t.hw as i64).to_le_bytes())?;
-    writer.write_all(&t.owner.to_le_bytes())?;
-    writer.flush()?;
-    let mut go = [0];
-    read_by(&mut input, &mut go, deadline)?;
-    if go != *b"H"
-        || unsafe {
-            WaitForSingleObject(parent.0, 0) != WAIT_TIMEOUT
-                || WaitForSingleObject(stop.0, 0) != WAIT_TIMEOUT
-        }
-    {
+    phase(
+        "send READY",
+        parent.0,
+        writer.write_all(
+            &Ready {
+                hwnd: t.hw as i64,
+                pid: t.owner,
+            }
+            .encode(),
+        ),
+    )?;
+    let gate = phase(
+        "await GO",
+        parent.0,
+        protocol::read_go(&mut PipeReader {
+            h: input,
+            peer: parent.0,
+            stop: stop.0,
+            until: Instant::now() + Duration::from_secs(6),
+        }),
+    );
+    if let Err(e) = gate {
+        let _ = protocol::write_error(&mut writer, &e);
+        return Err(e);
+    }
+    if unsafe {
+        WaitForSingleObject(parent.0, 0) != WAIT_TIMEOUT
+            || WaitForSingleObject(stop.0, 0) != WAIT_TIMEOUT
+    } {
         return Err(problem("watchdog cancelled before mutation"));
     }
     let active = (|| -> io::Result<()> {
@@ -663,16 +777,15 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
         Ok(())
     })();
     if let Err(e) = active {
-        reply_error(&mut writer, &e);
+        let _ = protocol::write_error(&mut writer, &e);
         return Err(e);
     }
-    writer.write_all(b"A")?;
-    writer.flush()?;
+    phase("send ACTIVE", parent.0, writer.write_all(b"A"))?;
     let handles = [parent.0, stop.0];
     let mut next = Instant::now() + Duration::from_secs(1);
     loop {
         if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 250) } != WAIT_TIMEOUT
-            || !matches!(pipe_bytes(input.as_raw_handle() as _), Ok(0))
+            || !matches!(pipe_bytes(input), Ok(0))
         {
             break;
         }
@@ -701,7 +814,7 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
 
 pub struct Replacement {
     child: Child,
-    input: Option<ChildStdin>,
+    input: Option<Kernel>,
     record: Option<Record>,
     go: bool,
     finished: bool,
@@ -718,42 +831,47 @@ impl Replacement {
         }
         require_pm_v2()?;
         let topology = DisplayTopology::capture()?;
-        let mut child = Command::new(std::env::current_exe()?)
+        let request = Request::new(bottom, physical_height)?;
+        let stop = open_event(STOP, SYNC)?;
+        // Child reads the first pipe, writes the second. Parent retains
+        // only writer/reader endpoints; Command drops child-end files as
+        // the spawn expression completes, including on error.
+        let (child_in, parent_out) = sync_pipe()?;
+        let (parent_in, child_out) = sync_pipe()?;
+        let child = Command::new(std::env::current_exe()?)
             .arg("--watchdog")
             .arg(std::process::id().to_string())
             .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdin(child_stdio(child_in))
+            .stdout(child_stdio(child_out))
             .stderr(Stdio::null())
             .spawn()?;
-        let mut reader = child
-            .stdout
-            .take()
-            .ok_or_else(|| problem("watchdog stdout unavailable"))?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| problem("watchdog stdin unavailable"))?;
+        let peer = child.as_raw_handle() as HANDLE;
         let mut s = Self {
             child,
-            input: Some(input),
+            input: Some(parent_out),
             record: None,
             go: false,
             finished: false,
         };
-        let until = Instant::now() + Duration::from_secs(7);
-        let w = s.input.as_mut().expect("private watchdog pipe");
-        w.write_all(handshake_tag(false))?;
-        w.write_all(&[u8::from(bottom)])?;
-        w.write_all(&physical_height.to_le_bytes())?;
-        read_status(&mut reader, b'R', until)?;
-        let mut hw = [0; 8];
-        read_by(&mut reader, &mut hw, until)?;
-        let mut owner = [0; 4];
-        read_by(&mut reader, &mut owner, until)?;
+        phase(
+            "send request",
+            peer,
+            PipeWriter(s.input.as_ref().expect("owned pipe").0).write_all(&request.encode()),
+        )?;
+        let ready = phase(
+            "await READY",
+            peer,
+            Ready::read_from(&mut PipeReader {
+                h: parent_in.0,
+                peer,
+                stop: stop.0,
+                until: Instant::now() + Duration::from_secs(10),
+            }),
+        )?;
         let t = Tray {
-            hw: i64::from_le_bytes(hw) as isize,
-            owner: u32::from_le_bytes(owner),
+            hw: isize::try_from(ready.hwnd).map_err(|_| problem("invalid watchdog HWND"))?,
+            owner: ready.pid,
         };
         if !t.is_live() || !t.is_primary() {
             return Err(problem("Explorer changed before hide"));
@@ -761,18 +879,32 @@ impl Replacement {
         // Guard's exclusive private file is not caller-specified. Capture
         // and independently authenticate exact original/target before GO,
         // preserving an in-memory snapshot for a guard-only crash.
-        let record = Journal::parent_snapshot()?;
+        let record = phase("validate READY journal", peer, Journal::parent_snapshot())?;
         if !record.agrees(t, &topology, bottom, physical_height) {
-            return Err(problem("watchdog snapshot disagrees"));
+            return Err(problem(
+                "validate READY journal: watchdog snapshot disagrees",
+            ));
         }
-        record.verify_before_hide()?;
+        phase("validate READY journal", peer, record.verify_before_hide())?;
         s.record = Some(record);
+        // Mark possible mutation before sending one-byte GO. Any uncertain
+        // write/ack takes the authenticated recovery path.
         s.go = true;
-        s.input
-            .as_mut()
-            .expect("private watchdog pipe")
-            .write_all(b"H")?;
-        read_status(&mut reader, b'A', until)?;
+        phase(
+            "send GO",
+            peer,
+            PipeWriter(s.input.as_ref().expect("owned pipe").0).write_all(b"H"),
+        )?;
+        phase(
+            "await ACTIVE",
+            peer,
+            protocol::read_active(&mut PipeReader {
+                h: parent_in.0,
+                peer,
+                stop: stop.0,
+                until: Instant::now() + Duration::from_secs(8),
+            }),
+        )?;
         if !s.healthy() {
             return Err(problem(
                 "watchdog failed to confirm exact work-area reservation",
@@ -808,20 +940,20 @@ impl Replacement {
         let exited = loop {
             match self.child.try_wait() {
                 Ok(Some(st)) if st.success() => return Ok(()),
-                Ok(Some(_)) => break true,
-                Err(_) => break false,
-                Ok(None) if Instant::now() >= until => break false,
+                Ok(Some(st)) => break Some(st),
+                Err(_) => break None,
+                Ok(None) if Instant::now() >= until => break None,
                 _ => thread::sleep(Duration::from_millis(20)),
             }
         };
         // Never race a possibly still-writing guard. A terminated guard's
         // recovery uses the authenticated pre-GO memory snapshot and agrees
         // with the private file (or can verify original state without it).
-        if !exited {
+        let Some(exit_status) = exited else {
             return Err(problem(
                 "watchdog has not confirmed exit; retry --restore; restart Explorer if necessary",
             ));
-        }
+        };
         if self.go {
             let expected = self
                 .record
@@ -829,7 +961,7 @@ impl Replacement {
                 .ok_or_else(|| problem("missing pre-GO snapshot"))?;
             recovery::recover(Some(expected))?;
         } else {
-            return Err(problem("watchdog exited before GO (no mutation authorized); if a recovery journal remains, use explicit --restore"));
+            return Err(io::Error::other(format!("watchdog {exit_status} before GO (no mutation authorized); if a recovery journal remains, use explicit --restore")));
         }
         Ok(())
     }
@@ -837,7 +969,14 @@ impl Replacement {
 impl Drop for Replacement {
     fn drop(&mut self) {
         if let Err(e) = self.close() {
-            let _=writeln!(io::stderr().lock(),"Work-area/taskbar restoration not confirmed: {e}. Run lite-shell --restore, or restart Windows Explorer from Task Manager.");
+            if self.go {
+                let _=writeln!(io::stderr().lock(),"Work-area/taskbar restoration not confirmed: {e}. Run lite-shell --restore, or restart Windows Explorer from Task Manager.");
+            } else {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Replacement cancelled before GO (no mutation authorized): {e}"
+                );
+            }
         }
     }
 }

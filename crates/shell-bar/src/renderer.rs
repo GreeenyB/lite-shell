@@ -123,25 +123,7 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
         // All queued GDI access is flushed before reading or writing them.
         let black = slice::from_raw_parts_mut(pair.black.bits, pair.black.len);
         let white = slice::from_raw_parts(pair.white.bits, pair.white.len);
-        let color = frame.palette.bg;
-        let (r, g, b) = (
-            (color & 255) as u8,
-            ((color >> 8) & 255) as u8,
-            ((color >> 16) & 255) as u8,
-        );
-        let panel = premultiply(r, g, b, super::dock::panel_alpha(frame.dark));
-        let edge = if frame.dark {
-            premultiply(240, 246, 255, 41)
-        } else {
-            premultiply(40, 55, 75, 41)
-        };
-        let surface = Surface {
-            w,
-            h,
-            radius: frame.radius,
-            panel,
-            edge,
-        };
+        let mut surface = Surface::for_row(w, h, frame.radius, frame.palette.bg, frame.dark, 0);
         let layers = glass_layers(frame);
         let mut layer_index = 0usize;
         for (i, (black, white)) in black.iter_mut().zip(white.iter()).enumerate() {
@@ -149,6 +131,7 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
             let y = (i / (w as usize)) as i32;
             if x == 0 {
                 layer_index = 0;
+                surface = Surface::for_row(w, h, frame.radius, frame.palette.bg, frame.dark, y);
             }
             while layer_index < layers.len() && x >= layers[layer_index].right {
                 layer_index += 1;

@@ -1,2 +1,4 @@
 // Official RT_MANIFEST resource ID 1: activate version-6 common controls.
 1 24 "lite-fm.manifest"
+
+101 ICON "lite-fm.ico"

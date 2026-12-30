@@ -34,12 +34,30 @@ pub fn margin(layout: DockLayout, dpi: u32) -> i32 {
         0
     }
 }
-pub fn panel_alpha(dark: bool) -> u8 {
+/// Neutral COLORREF tint for the intentionally translucent, non-blurred dock.
+pub(crate) fn panel_color(dark: bool) -> u32 {
     if dark {
-        0xa5
+        0x1e1816
     } else {
-        0xb8
+        0xfaf7f4
     }
+} // RGB(22,24,30) / RGB(244,247,250)
+fn gradient(top: u8, bottom: u8, y: i32, h: i32) -> u8 {
+    let end = (h - 1).max(1);
+    let y = y.clamp(0, end);
+    (i64::from(top) + (i64::from(bottom) - i64::from(top)) * i64::from(y) / i64::from(end)) as u8
+}
+pub(crate) fn panel_alpha(dark: bool, y: i32, h: i32) -> u8 {
+    if dark {
+        gradient(0xa0, 0xaa, y, h)
+    } else {
+        gradient(0xae, 0xb6, y, h)
+    }
+}
+/// Thin one-physical-pixel inner rim. Less highlight at the bottom avoids a
+/// luminous rectangular-looking edge over varied wallpaper.
+pub(crate) fn rim_alpha(y: i32, h: i32) -> u8 {
+    gradient(36, 13, y, h)
 }
 pub fn pill_alpha(active: bool, hovered: bool) -> u8 {
     if active {
@@ -52,7 +70,7 @@ pub fn pill_alpha(active: bool, hovered: bool) -> u8 {
 }
 pub fn rounding(layout: DockLayout, dpi: u32) -> i32 {
     if matches!(layout, DockLayout::Floating) {
-        scaled(20, dpi).max(1)
+        scaled(14, dpi).max(1)
     } else {
         0
     }
@@ -74,14 +92,14 @@ struct Metrics {
 fn metrics(c: Content, dpi: u32) -> Metrics {
     let s = |n| scaled(dwidth(n, c.density), dpi).max(1);
     let window = s(match c.style {
-        WindowStyle::Icons => 43,
+        WindowStyle::Icons => 42,
         WindowStyle::Compact => 108,
         WindowStyle::Labels => 158,
     });
     Metrics {
-        pad: s(7),
+        pad: s(8),
         gap: s(4),
-        cluster: s(8),
+        cluster: s(9),
         exit: s(40),
         files: s(40),
         launch: s(40),
@@ -93,7 +111,7 @@ fn metrics(c: Content, dpi: u32) -> Metrics {
         status: s(148),
         next: s(28),
         pin: s(if matches!(c.style, WindowStyle::Icons) {
-            43
+            42
         } else {
             90
         }),
@@ -133,7 +151,11 @@ pub fn preferred_width(cap: i32, dpi: u32, c: Content, layout: DockLayout, menu_
         width = width.saturating_add(i64::from(m.cluster));
     }
     width
-        .saturating_add(i64::from(m.cluster))
+        .saturating_add(i64::from(if c.pins > 0 || c.windows > 0 {
+            m.cluster * 2
+        } else {
+            m.cluster
+        }))
         .clamp(1, i64::from(cap)) as i32
 }
 /// Actual client rectangle for centered dock, inset from reserved/usable edge.
@@ -223,6 +245,14 @@ pub fn arrange(width: i32, dpi: u32, c: Content, page: usize) -> (Slots, usize) 
     if total == 0 || right <= left {
         return (slots, 1);
     }
+    let extra = (m.cluster - m.gap).max(0);
+    if total > 0 && right - left >= minimum + extra * 2 {
+        if essential > 0 {
+            left += extra;
+        }
+        right -= extra;
+    }
+
     let item_width = |i: usize| if i < c.pins { m.pin } else { m.window };
     let item = |i: usize| {
         if i < c.pins {
@@ -395,11 +425,52 @@ mod tests {
     }
     #[test]
     fn tint_and_highlight_are_translucent() {
-        assert!((0x99..=0xb8).contains(&panel_alpha(true)));
-        assert!((0x99..=0xb8).contains(&panel_alpha(false)));
+        assert!((0x99..=0xb8).contains(&panel_alpha(true, 0, 96)));
+        assert!((0x99..=0xb8).contains(&panel_alpha(false, 95, 96)));
         assert_eq!(pill_alpha(true, false), 31);
         assert_eq!(pill_alpha(false, true), 20);
         assert_eq!(pill_alpha(false, false), 0);
+    }
+    #[test]
+    fn actual_2880_by_1800_at_200_percent_geometry_and_controls() {
+        let dpi = 192;
+        let mut c = content();
+        c.pins = 3;
+        c.windows = 7;
+        c.launcher = LaunchSlot::None;
+        c.clock = ClockFormat::DmyHm;
+        c.status = true;
+        let gap = margin(DockLayout::Floating, dpi);
+        let h = height(Density::Normal, dpi);
+        let w = preferred_width(2880 - 2 * gap, dpi, c, DockLayout::Floating, false);
+        let g = geometry((0, 0, 2880, 1800), w, h, gap, true).unwrap();
+        assert_eq!(h, 96);
+        assert_eq!(gap, 14);
+        assert_eq!(rounding(DockLayout::Floating, dpi), 28);
+        assert_eq!(g.0, 2880 - g.2);
+        assert_eq!(g.3, 1800 - gap);
+        assert_eq!(g.3 - g.1, h);
+        let (mut slots, pages) = arrange(w, dpi, c, 0);
+        slots.sort_by_key(|v| v.0);
+        assert_eq!(pages, 1);
+        assert!(slots
+            .iter()
+            .all(|v| v.0 >= 16 && v.1 <= w - 16 && v.1 > v.0));
+        assert!(slots.windows(2).all(|v| v[1].0 >= v[0].1));
+        assert_eq!(
+            slots
+                .iter()
+                .filter(|v| matches!(v.2, Item::Window(_)))
+                .count(),
+            7
+        );
+        assert!(slots.iter().any(|v| v.2 == Item::Files && v.1 - v.0 >= 76));
+        assert!(slots.iter().any(|v| v.2 == Item::Close && v.1 - v.0 >= 76));
+        assert!(slots.iter().any(|v| v.2 == Item::Clock && v.1 - v.0 >= 192));
+        #[cfg(feature = "status")]
+        assert!(slots
+            .iter()
+            .any(|v| v.2 == Item::Status && v.1 - v.0 >= 296));
     }
     #[test]
     fn tiny_widths_disjoint_and_one_window_preserves_clock() {

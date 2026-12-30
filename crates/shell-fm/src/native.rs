@@ -49,6 +49,7 @@ const SHOW_EXPLORER: usize = 121;
 const PINS: usize = 116;
 const REFRESH_BUTTON: usize = 123;
 const MAX_PATH_CHARS: usize = 32767;
+const APP_ICON_ID: usize = 101;
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
@@ -85,32 +86,81 @@ fn local_drives() -> Vec<PathBuf> {
         })
         .collect()
 }
+
+thread_local! {
+    static UI_READY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static PROGRAMMATIC:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+fn ui_ready() -> bool {
+    UI_READY.with(std::cell::Cell::get)
+}
+fn allow_events() -> bool {
+    navigation_events_allowed(ui_ready(), PROGRAMMATIC.with(std::cell::Cell::get))
+}
+struct ProgrammaticEdit(bool);
+impl ProgrammaticEdit {
+    fn begin() -> Self {
+        Self(PROGRAMMATIC.with(|f| f.replace(true)))
+    }
+}
+impl Drop for ProgrammaticEdit {
+    fn drop(&mut self) {
+        PROGRAMMATIC.with(|f| f.set(self.0));
+    }
+}
 fn read_text(h: HWND, max: usize) -> io::Result<std::ffi::OsString> {
-    let n = unsafe { GetWindowTextLengthW(h) } as usize;
+    if unsafe { IsWindow(h) } == 0 || unsafe { IsWindowUnicode(h) } == 0 {
+        return Err(err("Unicode edit control is not available."));
+    }
+    // These are our own Unicode EDIT controls on the UI thread. The count
+    // is UTF-16 units; the length query can overestimate, so consume the
+    // actual returned count, with bounds and nonempty-read validation.
+    let n = unsafe { SendMessageW(h, WM_GETTEXTLENGTH, 0, 0) };
+    let n = usize::try_from(n).map_err(|_| err("Cannot read edit length."))?;
     if n > max {
         return Err(err("Input is too long."));
     }
     let mut b = vec![0u16; n + 1];
-    let got = unsafe { GetWindowTextW(h, b.as_mut_ptr(), b.len() as i32) };
-    if got < 0 || got as usize != n {
-        return Err(err("Input changed while reading."));
+    let got = unsafe { SendMessageW(h, WM_GETTEXT, b.len(), b.as_mut_ptr() as isize) };
+    if got < 0 || got as usize > n || (n > 0 && got == 0) {
+        return Err(err("Input could not be read."));
     }
-    Ok(std::ffi::OsString::from_wide(&b[..n]))
+    Ok(std::ffi::OsString::from_wide(&b[..got as usize]))
 }
-fn resolve_path(base: &Path, p: PathBuf) -> io::Result<PathBuf> {
-    if p.is_absolute() {
-        return Ok(p);
+fn set_editor_text(h: HWND, value: &OsStr, max: usize) -> io::Result<()> {
+    let text = wide(value);
+    if text.len() > max + 1 || text[..text.len() - 1].contains(&0) {
+        return Err(err("Invalid edit text length."));
     }
-    if p.as_os_str().is_empty()
-        || !p.components().all(|c| {
-            matches!(c, Component::CurDir) || matches!(c,Component::Normal(n) if ordinary(n))
-        })
-    {
+    let _guard = ProgrammaticEdit::begin();
+    if read_text(h, max)?.as_os_str() == value {
+        return Ok(());
+    }
+    if unsafe { SetWindowTextW(h, text.as_ptr()) } == 0 {
+        return Err(err("Windows refused to set the edit text."));
+    }
+    if read_text(h, max)?.as_os_str() != value {
         return Err(err(
-            "Use an absolute local path or a normal relative directory.",
+            "Edit text readback did not match the requested Unicode value.",
         ));
     }
-    Ok(base.join(p))
+    Ok(())
+}
+fn reset_address_caret(address: HWND) {
+    unsafe {
+        SendMessageW(address, EM_SETSEL, 0, 0);
+        SendMessageW(address, EM_SCROLLCARET, 0, 0);
+    }
+}
+fn resolve_path(base: &Path, p: PathBuf) -> io::Result<PathBuf> {
+    match directory_form(p.as_os_str()).map_err(|s| err(&s))? {
+        DirectoryForm::DriveAbsolute if p.is_absolute() => Ok(p),
+        DirectoryForm::DriveAbsolute => Err(err(
+            "Windows did not recognize the absolute drive-letter path.",
+        )),
+        DirectoryForm::Relative if !p.is_absolute() => Ok(base.join(p)),
+        DirectoryForm::Relative => Err(err("Expected a relative local folder.")),
+    }
 }
 fn fill_combo(h: HWND, items: &[String]) -> io::Result<()> {
     unsafe {
@@ -442,7 +492,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     if let Some(result) = unsafe { visual::message(h, m, wp, lp) } {
         return result;
     }
-    if m == WM_NOTIFY {
+    if m == WM_NOTIFY && allow_events() {
         if let Some(result) = unsafe { list_notify(h, lp) } {
             return result;
         }
@@ -451,17 +501,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     unsafe {
         match m {
             WM_SIZE => {
-                PostMessageW(h, LAYOUT, 0, 0);
+                if ui_ready() {
+                    PostMessageW(h, LAYOUT, 0, 0);
+                }
                 0
             }
             WM_COMMAND => {
-                PostMessageW(h, CMD, wp, lp);
+                if allow_events() {
+                    PostMessageW(h, CMD, wp, lp);
+                }
                 0
             }
             WM_DPICHANGED => {
                 // Re-layout owned controls using GetDpiForWindow. Do not spin up a
                 // renderer or dereference transient window-message pointers.
-                PostMessageW(h, LAYOUT, 0, 0);
+                if ui_ready() {
+                    PostMessageW(h, LAYOUT, 0, 0);
+                }
                 0
             }
             WM_DESTROY => {
@@ -706,6 +762,7 @@ struct Ui {
     images_dpi: u32,
     small: bool,
     list_error: bool,
+    address_sync_failed: bool,
 }
 impl Drop for Ui {
     fn drop(&mut self) {
@@ -857,6 +914,7 @@ impl Ui {
                 }
             }
             let Some(l) = layout else {
+                visual::set_input_frames(self.root, [None; 3]);
                 MoveWindow(
                     self.status,
                     8,
@@ -871,13 +929,51 @@ impl Ui {
             let place = |h: HWND, b: BoxRect| {
                 MoveWindow(h, b.x, b.y, b.w.max(1), b.h.max(1), 1);
             };
+            let edge = (dpi as i32 / 96).max(1);
+            let inset = (3 * dpi as i32 / 96).max(edge);
+            let mut frames = [None; 3];
             for (h, b) in self.first_row().into_iter().zip(l.first) {
-                if h == self.drive {
-                    MoveWindow(h, b.x, b.y, b.w, 220 * dpi as i32 / 96, 1);
+                if h == self.drive || h == self.path || h == self.search {
+                    let i = if h == self.drive {
+                        0
+                    } else if h == self.path {
+                        1
+                    } else {
+                        2
+                    };
+                    frames[i] = Some(visual::InputFrame {
+                        hwnd: h,
+                        rect: RECT {
+                            left: b.x,
+                            top: b.y,
+                            right: b.x + b.w,
+                            bottom: b.y + b.h,
+                        },
+                    });
+                    if h == self.drive {
+                        MoveWindow(
+                            h,
+                            b.x + edge,
+                            b.y + edge,
+                            (b.w - 2 * edge).max(1),
+                            220 * dpi as i32 / 96,
+                            1,
+                        );
+                    } else {
+                        MoveWindow(
+                            h,
+                            b.x + inset,
+                            b.y + inset,
+                            (b.w - 2 * inset).max(1),
+                            (b.h - 2 * inset).max(1),
+                            1,
+                        );
+                    }
                 } else {
                     place(h, b);
                 }
             }
+            visual::set_input_frames(self.root, frames);
             for (h, b) in self.second_row().into_iter().zip(l.second) {
                 place(h, b);
             }
@@ -934,6 +1030,7 @@ impl Ui {
         }
     }
     fn sync_drive(&self) {
+        let _guard = ProgrammaticEdit::begin();
         let root = self.cwd.components().next().and_then(|c| match c {
             Component::Prefix(p) => match p.kind() {
                 Prefix::Disk(d) => Some(root_name(d)),
@@ -947,6 +1044,7 @@ impl Ui {
         }
     }
     fn reload_drives(&mut self) -> io::Result<()> {
+        let _guard = ProgrammaticEdit::begin();
         let drives = local_drives();
         let names: Vec<_> = drives
             .iter()
@@ -1086,6 +1184,9 @@ impl Ui {
             .filter(|i| *i < self.visible.len())
     }
     fn selected_index(&self) -> Option<usize> {
+        if self.address_sync_failed {
+            return None;
+        }
         self.selected_row()
             .and_then(|i| self.visible.get(i))
             .copied()
@@ -1134,9 +1235,10 @@ impl Ui {
         if current.is_empty() {
             return Ok(());
         }
-        if unsafe { SetWindowTextW(self.search, w("").as_ptr()) } == 0 {
-            return Err(err("Cannot clear the filter."));
-        }
+        contextual(
+            set_editor_text(self.search, OsStr::new(""), 256),
+            "Cannot clear filter",
+        )?;
         // Keep keyboard focus where the user was. Address and history are not
         // modified. Native combo popup handling exits the popup instead.
         self.refresh();
@@ -1149,6 +1251,12 @@ impl Ui {
         Ok(())
     }
     fn status(&self, allocation_error: bool) {
+        if self.address_sync_failed {
+            self.message(
+                "Address sync failed. Refresh or enter a valid address to restore the listing.",
+            );
+            return;
+        }
         if let (Some(i), Some((j, d))) = (self.selected_index(), self.selected_details) {
             if i == j {
                 self.message(&selected_status(d));
@@ -1178,6 +1286,12 @@ impl Ui {
         ));
     }
     fn refresh(&mut self) {
+        if self.address_sync_failed {
+            self.visible.clear();
+            self.selected_details = None;
+            self.status(true);
+            return;
+        }
         let q = read_text(self.search, 256).unwrap_or_default();
         let filtered = matches(&self.entries, &q.to_string_lossy());
         bump_list_epoch();
@@ -1222,6 +1336,55 @@ impl Ui {
         self.list_error = allocation_error;
         self.status(allocation_error);
     }
+
+    // Commit address/filter + model/history as one transaction. A failed
+    // setter must never leave a new cwd paired with the old edit or list.
+    fn sync_navigation_editors(&mut self, next: &Path) -> io::Result<()> {
+        let previous = self.cwd.as_os_str().to_owned();
+        let previous_filter = read_text(self.search, 256)?;
+        let _guard = ProgrammaticEdit::begin();
+        let change: io::Result<()> = (|| {
+            set_editor_text(self.path, next.as_os_str(), MAX_PATH_CHARS)?;
+            set_editor_text(self.search, OsStr::new(""), 256)?;
+            reset_address_caret(self.path);
+            Ok(())
+        })();
+        if let Err(e) = change {
+            let address_ok = set_editor_text(self.path, &previous, MAX_PATH_CHARS).is_ok();
+            let filter_ok = set_editor_text(self.search, &previous_filter, 256).is_ok();
+            if address_ok {
+                reset_address_caret(self.path);
+            }
+            if !address_ok || !filter_ok {
+                // Old native rows (if any remain) cannot be activated through
+                // an empty model mapping. Recovery is an explicit Refresh or
+                // a new successfully validated address.
+                bump_list_epoch();
+                self.visible.clear();
+                self.selected_details = None;
+                self.list_error = true;
+                self.address_sync_failed = true;
+                unsafe {
+                    SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
+                }
+            }
+            return Err(io::Error::other(format!(
+                "Address update failed; folder not changed: {e}"
+            )));
+        }
+        Ok(())
+    }
+    fn verify_startup_address(&self) -> io::Result<()> {
+        if self.cwd.as_os_str().is_empty()
+            || read_text(self.path, MAX_PATH_CHARS)?.as_os_str() != self.cwd.as_os_str()
+        {
+            return Err(err(
+                "Startup address could not be displayed exactly; no blank folder view was opened.",
+            ));
+        }
+        reset_address_caret(self.path);
+        Ok(())
+    }
     fn update_dir(&mut self, next: PathBuf, travel: Option<Travel>) -> io::Result<()> {
         // Until read succeeds, neither current folder nor history is changed.
         let (mut entries, capped, skipped) = contextual(
@@ -1229,6 +1392,8 @@ impl Ui {
             "Cannot open folder (current folder unchanged)",
         )?;
         order(&mut entries, self.sort);
+        self.sync_navigation_editors(&next)?;
+        self.address_sync_failed = false;
         if let Some(d) = travel {
             self.history.commit(d, self.cwd.clone());
         } else {
@@ -1238,10 +1403,6 @@ impl Ui {
         self.entries = entries;
         self.capped = capped;
         self.skipped = skipped;
-        unsafe {
-            SetWindowTextW(self.search, w("").as_ptr());
-            SetWindowTextW(self.path, wide(self.cwd.as_os_str()).as_ptr());
-        }
         self.set_history_buttons();
         self.sync_drive();
         self.refresh();
@@ -1257,7 +1418,31 @@ impl Ui {
         Ok(())
     }
     fn go_address(&mut self) -> io::Result<()> {
+        if !ui_ready() {
+            return Ok(());
+        }
         let raw = contextual(read_text(self.path, MAX_PATH_CHARS), "Cannot read address")?;
+        match go_address_intent(ui_ready(), &raw) {
+            GoAddress::IgnoreBeforeReady => return Ok(()),
+            GoAddress::RestoreCurrent => {
+                if let Err(e) = contextual(
+                    set_editor_text(self.path, self.cwd.as_os_str(), MAX_PATH_CHARS),
+                    "Cannot restore current address",
+                ) {
+                    self.address_sync_failed = true;
+                    self.refresh();
+                    return Err(e);
+                }
+                reset_address_caret(self.path);
+                self.message(if self.address_sync_failed {
+                    "Address restored. Refresh to recover the listing."
+                } else {
+                    "Address was empty; current folder unchanged."
+                });
+                return Ok(());
+            }
+            GoAddress::Navigate => {}
+        }
         let next = contextual(
             resolve_path(&self.cwd, PathBuf::from(raw)),
             "Invalid directory address",
@@ -1493,7 +1678,7 @@ impl Ui {
             Shortcut::FocusAddress => {
                 unsafe {
                     SetFocus(self.path);
-                    SendMessageW(self.path, 0x00b1, 0, -1);
+                    SendMessageW(self.path, EM_SETSEL, 0, -1);
                 }
                 Ok(())
             }
@@ -1527,6 +1712,9 @@ impl Ui {
         Some(result)
     }
     fn command(&mut self, wp: usize, lp: isize) -> io::Result<()> {
+        if !ui_ready() {
+            return Ok(());
+        }
         let id = wp & 0xffff;
         let n = (wp >> 16) & 0xffff;
         let h = lp as HWND;
@@ -1534,6 +1722,20 @@ impl Ui {
             BACK if h == self.back && n == 0 => self.travel(Travel::Back),
             FORWARD if h == self.forward && n == 0 => self.travel(Travel::Forward),
             GO if h == self.go && n == 0 => self.go_address(),
+            DRIVE
+                if h == self.drive
+                    && (n == CBN_SETFOCUS as usize || n == CBN_KILLFOCUS as usize) =>
+            {
+                visual::invalidate_frames(self.root);
+                Ok(())
+            }
+            ADDRESS | SEARCH
+                if (h == self.path || h == self.search)
+                    && (n == EN_SETFOCUS as usize || n == EN_KILLFOCUS as usize) =>
+            {
+                visual::invalidate_frames(self.root);
+                Ok(())
+            }
             DRIVE if h == self.drive && n == CBN_SELENDOK as usize => self.select_drive(),
             SORT if h == self.sort_button && n == 0 => self.sort_menu(),
             DIRECTION if h == self.direction && n == 0 => {
@@ -1583,8 +1785,13 @@ pub fn run(
         None => Vec::new(),
     };
     let first = match start {
-        Some(p) if p.is_absolute() => p,
-        Some(p) => resolve_path(&env::current_dir()?, p)?,
+        Some(p) => {
+            if directory_form(p.as_os_str()).map_err(|s| err(&s))? == DirectoryForm::DriveAbsolute {
+                resolve_path(Path::new(""), p)?
+            } else {
+                resolve_path(&env::current_dir()?, p)?
+            }
+        }
         None => [
             env::var_os("USERPROFILE").map(PathBuf::from),
             env::current_dir().ok(),
@@ -1596,6 +1803,15 @@ pub fn run(
         .find(|p| guard_local(p).is_ok_and(|m| m.is_dir()))
         .ok_or_else(|| err("No accessible local initial directory."))?,
     };
+    if !contextual(
+        guard_local(&first),
+        "Cannot open requested startup directory",
+    )?
+    .is_dir()
+    {
+        return Err(err("The requested startup address is not a directory."));
+    }
+    UI_READY.with(|f| f.set(false));
     let hr = unsafe {
         CoInitializeEx(
             null(),
@@ -1621,10 +1837,30 @@ pub fn run(
         return Err(err("Cannot initialize native ListView controls."));
     }
     let _skin = visual::SkinGuard::install(theme)?;
+    // Resource icons loaded with LoadIconW/LR_SHARED are shared handles:
+    // Windows owns them. Do not call DestroyIcon on these handles.
+    let mut icon = unsafe { LoadIconW(instance, APP_ICON_ID as *const u16) };
+    if icon.is_null() {
+        icon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
+    }
+    let mut small_icon = unsafe {
+        LoadImageW(
+            instance,
+            APP_ICON_ID as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        )
+    } as HICON;
+    if small_icon.is_null() {
+        small_icon = icon;
+    }
     let wc = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(proc),
         hInstance: instance,
+        hIcon: icon,
         hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
         hbrBackground: null_mut(),
         lpszClassName: class.as_ptr(),
@@ -1654,6 +1890,14 @@ pub fn run(
         return Err(io::Error::last_os_error());
     }
     let _window = Window(root);
+    unsafe {
+        if !icon.is_null() {
+            SendMessageW(root, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+        if !small_icon.is_null() {
+            SendMessageW(root, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
+        }
+    }
     let _glass = shell_platform::configure_glass(
         root as isize,
         glass,
@@ -1733,7 +1977,7 @@ pub fn run(
             "",
             SEARCH,
             WS_TABSTOP | ES_AUTOHSCROLL as u32,
-            WS_EX_CLIENTEDGE,
+            0,
             instance,
         )?,
         list,
@@ -1743,7 +1987,7 @@ pub fn run(
             "",
             ADDRESS,
             WS_TABSTOP | ES_AUTOHSCROLL as u32,
-            WS_EX_CLIENTEDGE,
+            0,
             instance,
         )?,
         status: child(root, "STATIC", "", 107, 0x4080, 0, instance)?,
@@ -1758,24 +2002,33 @@ pub fn run(
         images_dpi: 0,
         small: false,
         list_error: false,
+        address_sync_failed: false,
     };
     unsafe {
-        SendMessageW(ui.path, 0x00c5, MAX_PATH_CHARS, 0);
-        SendMessageW(ui.search, 0x00c5, 256, 0);
+        SendMessageW(ui.path, EM_SETLIMITTEXT, MAX_PATH_CHARS, 0);
+        SendMessageW(ui.search, EM_SETLIMITTEXT, 256, 0);
         SendMessageW(
             ui.search,
-            0x1501,
-            1,
-            w("Filter this folder (Ctrl+F/L)").as_ptr() as isize,
+            EM_SETCUEBANNER,
+            0,
+            w("Filter...").as_ptr() as isize,
         );
     }
+    // Size the Unicode editors before setting startup text. No queued
+    // child notifications can navigate until this transaction is verified.
+    ui.layout();
     ui.reload_drives()?;
     ui.enter(first)?;
-    ui.layout();
+    ui.verify_startup_address()?;
     unsafe {
         ShowWindow(root, SW_SHOWNORMAL);
+    }
+    ui.layout();
+    ui.verify_startup_address()?;
+    unsafe {
         SetFocus(ui.list);
     }
+    UI_READY.with(|f| f.set(true));
     loop {
         let mut m: MSG = unsafe { std::mem::zeroed() };
         let result = unsafe { GetMessageW(&mut m, null_mut(), 0, 0) };

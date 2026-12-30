@@ -1,34 +1,37 @@
 $ cargo test --locked --offline -p shell-fm --no-default-features --features fm
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
-     Running unittests src/lib.rs (target/debug/build/shell-fm/923339ce2d84c29b/out/shell_fm-923339ce2d84c29b)
+   Compiling shell-fm v0.7.1 (<project>/crates/shell-fm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s
+     Running unittests src/lib.rs (target/debug/build/shell-fm/49bb90fa41678892/out/shell_fm-49bb90fa41678892)
 
-running 22 tests
+running 24 tests
 test model::tests::cli_favorites_explicit ... ok
-test model::tests::compact_two_rows_fit_reference_sizes ... ok
 test model::tests::dates_utc ... ok
+test model::tests::compact_two_rows_fit_reference_sizes ... ok
+test model::tests::directory_address_grammar_and_startup_gate ... ok
 test model::tests::direction_label_is_contextual ... ok
 test model::tests::concise_sizes ... ok
 test model::tests::docs_not_programs ... ok
 test model::tests::escape_filter_and_popup_ownership ... ok
+test model::tests::explicit_windows_cli_path_survives_theme ... ok
 test model::tests::explorer_selection_exact_fragment ... ok
-test model::tests::explorer_selection_rejects_ambiguity ... ok
 test model::tests::fm_theme_flags_and_defaults ... ok
+test model::tests::explorer_selection_rejects_ambiguity ... ok
 test model::tests::history_back_forward_branch_cap ... ok
-test model::tests::neutralize_bidi ... ok
 test model::tests::neutral_palette_and_glyph_kinds ... ok
+test model::tests::neutralize_bidi ... ok
 test model::tests::pins_capacity_and_remove ... ok
-test model::tests::palette_solid_text_contrast ... ok
+test model::tests::selected_exact_metadata_and_unknowns ... ok
 test model::tests::reject_device_names ... ok
-test model::tests::saved_session_mapping ... ok
-test model::tests::report_cells_and_column_sort ... ok
+test model::tests::palette_solid_text_contrast ... ok
 test model::tests::search_literal ... ok
 test model::tests::shortcuts_by_focus_and_modifiers ... ok
 test model::tests::size_and_time_sort_stable_groups ... ok
-test model::tests::selected_exact_metadata_and_unknowns ... ok
+test model::tests::report_cells_and_column_sort ... ok
+test model::tests::saved_session_mapping ... ok
 
-test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/6bb47b6d9c89f02e/out/lite_fm-6bb47b6d9c89f02e)
+     Running unittests src/main.rs (target/debug/build/shell-fm/dd6e8add2f592a24/out/lite_fm-dd6e8add2f592a24)
 
 running 0 tests
 

@@ -1,12 +1,24 @@
-# Kiểm thử v0.7.0 trên Windows thật
+# Kiểm thử v0.7.1 trên Windows thật
 
 Các bước dưới đây là checklist cần thực hiện, **chưa phải kết quả kiểm thử trên Windows**. Build x64 và test portable có trong BUILD_REPORT.md. Không cần admin. Dùng thư mục local đáng tin cậy; không đặt app thành shell đăng nhập hoặc Startup. Chuẩn bị sẵn terminal thứ hai với lệnh `lite-shell.exe --restore` trước khi thử thay thế.
+
+## 0. Tái hiện hai lỗi người dùng đã báo
+
+Windows 11 build 26300, màn 2880×1800, scale 200%. Bắt đầu bằng `--try`. Đóng mọi lite-shell/FM instance lần trước. Đọc-only work area trước khi chạy replacement; chuẩn bị terminal thứ hai để --restore. Khi v0.7.1 bị từ chối, giữ nguyên console diagnostic (giai đoạn send request / await READY / validate READY journal / send GO / await ACTIVE / restore và exit code), không ép work area. Lỗi timeout trước GO ở v0.7.0 phù hợp với việc buffered stdin đã đọc trước request; regression tests Linux tái hiện giao dịch pipe tương đương, không phải Windows runtime. Nếu vẫn timeout ở v0.7.1, giai đoạn lỗi mới là bằng chứng cần gửi.
+
+Mở FM từ terminal bằng đường dẫn thật (thay ví dụ bằng folder đang tồn tại):
+
+~~~powershell
+.\bin\lite-fm.exe --theme dark "D:\Work\My Project"
+~~~
+
+Địa chỉ phải hiện nguyên path đã load, ngay cả trên DPI 200%; danh sách có entries nếu folder không rỗng. Thử C:\, D:\, path local có khoảng trắng và dấu tiếng Việt. Thử Go/Enter, Back/Forward, chọn drive, không tự nhảy folder từ notification cũ. Nếu path không có hoặc không hợp lệ, phải báo rõ không mở được thay vì trình bày nội dung sai. Filter cue đọc được ASCII, address/filter không viền bevel trắng; kiểm cả focus keyboard. Chụp ảnh cả dock và FM. Không tuyên bố test thực tế PASS trước khi người dùng quan sát.
 
 ## 1. Dock ở chế độ an toàn
 
 1. Mở `bin\lite-shell.exe --try` (bottom / floating / icons / glass mặc định).
 2. Dùng Settings → Display → Scale: 100%, 125%, 150%, 200%. Mỗi mức, thử 900 px, 1024 px, 1280 px, 1920 px bề rộng khả dụng nếu màn hình hỗ trợ. Không cần đổi độ phân giải nếu không tiện: có thể dùng màn thật khác hoặc môi trường VM.
-3. Quan sát nền/tint, hai góc ngoài và đường viền; khi Transparency Effects bật, ghi hình thực tế trước và sau đổi nền. Không chấp nhận khoảng góc trắng/xám vuông, halo quanh chữ/icon, hoặc vùng click ở ngoài silhouette. Nếu DWM từ chối glass, dock opaque sạch vẫn là kết quả fallback hợp lệ.
+3. Quan sát nền/tint, hai góc ngoài và đường viền; khi Transparency Effects bật, ghi hình thực tế trước và sau đổi nền. Không chấp nhận khoảng góc trắng/xám vuông, halo quanh chữ/icon, hoặc vùng click ở ngoài silhouette. Dock yêu cầu native tint trong suốt, không hứa blur; nếu DWM từ chối alpha, dock opaque sạch vẫn là kết quả fallback hợp lệ.
 4. Mở nhiều app tin cậy; hover qua glyph và icon (đợi 450 ms), chọn window, minimize, right-click menu/Cancel, nhiều mục để thử phân trang. Kiểm fallback icon và nhãn tooltip có đúng HWND/window đang hiển thị dù cửa sổ vừa đóng. Quick/Files/Exit nếu bật phải còn dùng được sau resize/DPI. Thử glyph không có chữ dài ở mode icons, compact/labels nếu đổi config.
 5. Thử light/dark/contrast, glass=false, top/full. Thử status off/on (RAM hệ thống used, battery/AC; data thật hoặc dấu chưa biết) và bốn clock_format. Chú ý các hàng ngày/giờ không bị cắt.
 6. Thử màn phụ, đổi primary/scale trong --try; native tray luôn còn, work area không đổi do lite-shell.
@@ -49,7 +61,7 @@ Thực hiện lần lượt và lưu kết quả:
 
 Ưu tiên nguyên tắc không đụng vào vùng mới của màn khác hoặc ứng dụng khác hơn ép khôi phục sai. Báo lỗi nếu hai RECT khác nhau sau khi đã ổn định. Không suy diễn restore thành công chỉ từ ảnh hay exit code.
 
-## 4. Resource & RAM (chưa đo v0.7)
+## 4. Resource & RAM (chưa đo v0.7.1)
 
 - Task Manager Details: thêm Private working set, Commit size, Handles, Threads, USER objects, GDI objects.
 - Idle 60 giây; hover icon/menu 100 lần; mở/đóng 20 cửa sổ; phân trang; bật/tắt status qua restart; resize, đổi DPI và theme; mở/đóng FM 20 vòng. Quan sát giá trị quay về plateau, ghi rõ thời lượng/số thao tác. HICON thuộc USER objects.

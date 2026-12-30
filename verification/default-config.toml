@@ -1,4 +1,4 @@
-# lite-shell 0.7.0 default configuration
+# lite-shell 0.7.1 default configuration
 theme = "dark"
 edge = "bottom"
 glass = true

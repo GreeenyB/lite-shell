@@ -4,7 +4,7 @@
 mod edges;
 #[cfg(windows)]
 mod native;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "protocol-tests"))]
 mod policy;
 #[cfg(any(windows, test))]
 mod topology;
@@ -28,3 +28,7 @@ mod glass;
 pub mod pixels;
 #[cfg(windows)]
 pub use glass::{configure_glass, GlassKind, GlassMode};
+
+#[cfg(any(windows, test, feature = "protocol-tests"))]
+#[doc(hidden)]
+pub mod guard_protocol;

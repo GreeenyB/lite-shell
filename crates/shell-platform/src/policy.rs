@@ -1,5 +1,6 @@
 //! Portable policy tests for our private protocol and allowed tray selection.
 //! Native code must independently authenticate actual HWND/PID/image identity.
+#[cfg(any(windows, test))]
 pub(crate) const MAX_TRAYS: usize = 32;
 pub(crate) fn handshake_tag(hide_secondary: bool) -> &'static [u8; 4] {
     if hide_secondary {
@@ -15,11 +16,13 @@ pub(crate) fn parse_handshake(tag: &[u8; 4]) -> Option<bool> {
         _ => None,
     }
 }
+#[cfg(any(windows, test))]
 pub(crate) fn allows_class(class: &str, hide_secondary: bool) -> bool {
     class == "Shell_TrayWnd" || (hide_secondary && class == "Shell_SecondaryTrayWnd")
 }
 /// Require a unique primary and no unauthorized secondary. A nonempty list
 /// of secondaries alone is never enough to start replacement.
+#[cfg(any(windows, test))]
 pub(crate) fn valid_ready(
     hide_secondary: bool,
     is_primary: impl IntoIterator<Item = bool>,

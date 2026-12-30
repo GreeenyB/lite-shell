@@ -93,9 +93,9 @@ struct Colors {
 fn colors(t: Theme) -> Colors {
     match t {
         Theme::Dark => Colors {
-            bg: 0x1e1612,
-            text: 0xfaf7f5,
-            muted: 0xede6df,
+            bg: dock::panel_color(true),
+            text: 0xfcfaf6,
+            muted: 0xfbf4ef,
             focus: 0x6c4b34,
 
             danger: 0x2e2a70,
@@ -104,7 +104,7 @@ fn colors(t: Theme) -> Colors {
             pin_marker: 0xd8b689,
         },
         Theme::Light => Colors {
-            bg: 0xfcf8f5,
+            bg: dock::panel_color(false),
             text: 0x291c14,
             muted: 0x443326,
             focus: 0xffe5d0,
@@ -759,7 +759,51 @@ enum Glyph {
     Next,
     Window,
 }
-unsafe fn glyph(dc: HDC, rect: &RECT, glyph: Glyph, color: u32, dpi: u32) {
+/// Native DPI-scaled outline strokes. They are selected only while drawing
+/// an individual glyph and restored before these owned pens are deleted.
+struct StrokePens {
+    main: HPEN,
+    muted: HPEN,
+    main_color: u32,
+}
+impl StrokePens {
+    unsafe fn new(dpi: u32, main: u32, muted: u32) -> Self {
+        let width = scale(1, dpi).clamp(1, 3);
+        Self {
+            main: CreatePen(PS_SOLID, width, main),
+            muted: CreatePen(PS_SOLID, width, muted),
+            main_color: main,
+        }
+    }
+    unsafe fn select(&self, dc: HDC, color: u32) -> HGDIOBJ {
+        let pen = if color == self.main_color {
+            self.main
+        } else {
+            self.muted
+        };
+        let pen = if pen.is_null() {
+            GetStockObject(DC_PEN)
+        } else {
+            pen as HGDIOBJ
+        };
+        let old = SelectObject(dc, pen);
+        SetDCPenColor(dc, color);
+        old
+    }
+}
+impl Drop for StrokePens {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.main.is_null() {
+                DeleteObject(self.main as HGDIOBJ);
+            }
+            if !self.muted.is_null() && self.muted != self.main {
+                DeleteObject(self.muted as HGDIOBJ);
+            }
+        }
+    }
+}
+unsafe fn glyph(dc: HDC, rect: &RECT, glyph: Glyph, color: u32, dpi: u32, pens: &StrokePens) {
     let max_px = scale(19, dpi)
         .min(rect.right - rect.left - 2)
         .min(rect.bottom - rect.top - 2);
@@ -779,7 +823,7 @@ unsafe fn glyph(dc: HDC, rect: &RECT, glyph: Glyph, color: u32, dpi: u32) {
         }
         Polyline(dc, v.as_ptr(), points.len().min(v.len()) as i32);
     };
-    let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+    let old_pen = pens.select(dc, color);
     let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     SetDCPenColor(dc, color);
     match glyph {
@@ -850,7 +894,14 @@ fn add_tip(tips: &mut Vec<TipCandidate>, f: &Frame, t: &Tile, enabled: bool) {
     }
 }
 #[cfg(feature = "status")]
-unsafe fn status_glyph(dc: HDC, rect: RECT, value: super::status::Reading, color: u32, dpi: u32) {
+unsafe fn status_glyph(
+    dc: HDC,
+    rect: RECT,
+    value: super::status::Reading,
+    color: u32,
+    dpi: u32,
+    pens: &StrokePens,
+) {
     use super::status::Battery;
     let mut battery = rect;
     let split = rect.left + (rect.right - rect.left) * 46 / 100;
@@ -863,7 +914,7 @@ unsafe fn status_glyph(dc: HDC, rect: RECT, value: super::status::Reading, color
     let y = battery.top + (battery.bottom - battery.top - h) / 2;
     if w >= 7 && h >= 5 {
         let prev_b = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        let prev_p = SelectObject(dc, GetStockObject(DC_PEN));
+        let prev_p = pens.select(dc, color);
         SetDCPenColor(dc, color);
         if value.battery == Battery::Absent {
             // Outline plug, not a fictional charging battery.
@@ -907,13 +958,14 @@ unsafe fn status_glyph(dc: HDC, rect: RECT, value: super::status::Reading, color
             SelectObject(dc, prev_b);
         }
         if let Battery::Level(n) = value.battery {
-            let fill = (w - 5).max(0) * i32::from(n) / 100;
+            let inset = scale(2, dpi).clamp(2, 4);
+            let fill = (w - 2 * inset - 1).max(0) * i32::from(n) / 100;
             if fill > 0 {
                 let r = RECT {
-                    left: x + 2,
-                    top: y + 2,
-                    right: x + 2 + fill,
-                    bottom: y + h - 2,
+                    left: x + inset,
+                    top: y + inset,
+                    right: x + inset + fill,
+                    bottom: y + h - inset,
                 };
                 pill(dc, &r, color, 1);
             }
@@ -946,6 +998,7 @@ unsafe fn draw_contents(
     let prev = SelectObject(dc, font);
     let bg = SetBkMode(dc, TRANSPARENT as i32);
     let mut tips = Vec::new();
+    let pens = StrokePens::new(f.dpi, f.palette.text, f.palette.muted);
     let margin = scale(7, f.dpi).max(1);
     let pad = scale(5, f.dpi).min(f.height / 3).max(1);
     for t in &f.tiles {
@@ -1031,13 +1084,13 @@ unsafe fn draw_contents(
             _ => None,
         };
         if let Some(g) = control {
-            glyph(dc, &rect, g, color, f.dpi);
+            glyph(dc, &rect, g, color, f.dpi, &pens);
             add_tip(&mut tips, f, t, collect_tips);
             continue;
         }
         #[cfg(feature = "status")]
         if let Some(status) = t.status {
-            status_glyph(dc, rect, status, color, f.dpi);
+            status_glyph(dc, rect, status, color, f.dpi, &pens);
             add_tip(&mut tips, f, t, collect_tips);
             continue;
         }
@@ -1081,7 +1134,7 @@ unsafe fn draw_contents(
                 ) != 0
             });
             if !drawn {
-                glyph(dc, &rect, Glyph::Window, color, f.dpi);
+                glyph(dc, &rect, Glyph::Window, color, f.dpi, &pens);
             }
             add_tip(&mut tips, f, t, collect_tips);
             continue;
@@ -1110,7 +1163,7 @@ unsafe fn draw_contents(
                         ) != 0
                     });
                     if !drawn {
-                        glyph(dc, &icon_rect, Glyph::Window, color, f.dpi);
+                        glyph(dc, &icon_rect, Glyph::Window, color, f.dpi, &pens);
                     }
                     rect.left += px + margin / 2;
                 }
@@ -1153,26 +1206,40 @@ fn clear_painted() {
 }
 fn apply_region(hwnd: HWND, w: i32, h: i32, radius: i32) -> io::Result<()> {
     unsafe {
-        // The opaque fallback needs a genuine rounded silhouette, not
-        // transparent pixels in an unsupported redirection surface.
-        let radius = radius.min(w / 2).min(h / 2);
+        let radius = radius.max(0).min(w / 2).min(h / 2);
         if radius <= 0 {
-            // Full layout and extremely narrow dimensions must not retain
-            // the previous rounded region after a resize.
-            if SetWindowRgn(hwnd, null_mut(), 1) == 0 {
+            if SetWindowRgn(hwnd, null_mut(), 0) == 0 {
                 return Err(io::Error::last_os_error());
             }
             return Ok(());
         }
-        let shape = CreateRoundRectRgn(0, 0, w, h, radius * 2, radius * 2);
+        let bands = crate::composite::mask_bands(w, h, radius);
+        if bands.is_empty() {
+            return Err(fail("invalid rounded dock mask"));
+        }
+        // Use the very same nonzero-coverage predicate as the CPU compositor.
+        let shape = CreateRectRgn(0, 0, 0, 0);
         if shape.is_null() {
             return Err(io::Error::last_os_error());
         }
-        if SetWindowRgn(hwnd, shape, 1) == 0 {
+        for b in bands {
+            let part = CreateRectRgn(b.left, b.top, b.right, b.bottom);
+            if part.is_null() {
+                DeleteObject(shape as HGDIOBJ);
+                return Err(io::Error::last_os_error());
+            }
+            let result = CombineRgn(shape, shape, part, RGN_OR);
+            DeleteObject(part as HGDIOBJ);
+            if result == 0 {
+                DeleteObject(shape as HGDIOBJ);
+                return Err(fail("could not combine dock mask"));
+            }
+        }
+        // No intermediate redraw. USER32 owns final HRGN only on success.
+        if SetWindowRgn(hwnd, shape, 0) == 0 {
             DeleteObject(shape as HGDIOBJ);
             return Err(io::Error::last_os_error());
         }
-        // On success USER32 owns the region.
         Ok(())
     }
 }
@@ -1526,6 +1593,7 @@ struct Ui<'a> {
     density: Density,
     layout: DockLayout,
     style: WindowStyle,
+    shape: Option<(i32, i32, i32)>,
     dark: bool,
     quick_launch: bool,
     #[cfg(feature = "status")]
@@ -1563,6 +1631,7 @@ impl<'a> Ui<'a> {
             density,
             layout,
             style,
+            shape: None,
             dark,
             quick_launch,
             #[cfg(feature = "status")]
@@ -1667,33 +1736,37 @@ impl<'a> Ui<'a> {
         .ok_or_else(|| fail("primary dock area too small"))?;
         unsafe {
             let mut current: RECT = zeroed();
-            if GetWindowRect(h, &mut current) == 0
+            let moved = GetWindowRect(h, &mut current) == 0
                 || IsWindowVisible(h) == 0
-                || (current.left, current.top, current.right, current.bottom) != target
-            {
-                // Coordinates and dimensions changed. No clicks can reference
-                // old pixels while the new surface is being positioned/drawn.
+                || (current.left, current.top, current.right, current.bottom) != target;
+            let shape = (
+                target.2 - target.0,
+                target.3 - target.1,
+                dock::rounding(self.layout, d),
+            );
+            let shape_changed = self.shape != Some(shape);
+            if moved || shape_changed {
                 FRAME.set(None);
                 clear_painted();
                 notify_tip_refresh(h);
-                if SetWindowPos(
-                    h,
-                    HWND_TOPMOST,
-                    target.0,
-                    target.1,
-                    target.2 - target.0,
-                    target.3 - target.1,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ) == 0
+                // Match the new shaped region before showing or resizing it.
+                if shape_changed {
+                    apply_region(h, shape.0, shape.1, shape.2)?;
+                    self.shape = Some(shape);
+                }
+                if moved
+                    && SetWindowPos(
+                        h,
+                        HWND_TOPMOST,
+                        target.0,
+                        target.1,
+                        shape.0,
+                        shape.1,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    ) == 0
                 {
                     return Err(io::Error::last_os_error());
                 }
-                apply_region(
-                    h,
-                    target.2 - target.0,
-                    target.3 - target.1,
-                    dock::rounding(self.layout, d),
-                )?;
             }
         }
         self.frame(h, c);

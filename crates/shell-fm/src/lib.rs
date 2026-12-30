@@ -83,6 +83,63 @@ pub mod model {
             })
         })
     }
+
+    /// Windows lexical grammar, independent of the host on which unit tests
+    /// run. Actual drive type, reparse points and existence are checked by
+    /// guard_local on Windows before directory access.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DirectoryForm {
+        DriveAbsolute,
+        Relative,
+    }
+    pub fn directory_form(raw: &OsStr) -> Result<DirectoryForm, String> {
+        let s = raw
+            .to_str()
+            .ok_or_else(|| "Directory address contains invalid Unicode.".to_owned())?;
+        if s.is_empty() {
+            return Err("Address is empty; enter a local directory.".into());
+        }
+        let b = s.as_bytes();
+        let absolute = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/');
+        if !absolute && matches!(b[0], b'\\' | b'/') {
+            return Err("UNC, device and drive-root-relative paths are not accepted.".into());
+        }
+        let rest = if absolute { &s[3..] } else { s };
+        // Permit ordinary relative paths and harmless '.' separators; never
+        // accept parent traversal, drive-relative paths, devices or ADS.
+        if rest
+            .split(['\\', '/'])
+            .any(|part| !part.is_empty() && part != "." && !ordinary(part.as_ref()))
+        {
+            return Err("Use an absolute local drive-letter path or an ordinary relative directory (no '..', devices or ADS).".into());
+        }
+        Ok(if absolute {
+            DirectoryForm::DriveAbsolute
+        } else {
+            DirectoryForm::Relative
+        })
+    }
+    pub fn navigation_events_allowed(ready: bool, programmatic_edit: bool) -> bool {
+        ready && !programmatic_edit
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GoAddress {
+        IgnoreBeforeReady,
+        RestoreCurrent,
+        Navigate,
+    }
+    pub fn go_address_intent(ready: bool, raw: &OsStr) -> GoAddress {
+        if !ready {
+            GoAddress::IgnoreBeforeReady
+        } else if raw.is_empty() {
+            GoAddress::RestoreCurrent
+        } else {
+            GoAddress::Navigate
+        }
+    }
     pub fn can_open(s: &OsStr) -> bool {
         ordinary(s)
             && std::path::Path::new(s)
@@ -1426,6 +1483,80 @@ path = 'D:\'
             assert_eq!(entry_icon(Kind::Dir), 0);
             assert_eq!(entry_icon(Kind::File), 1);
             assert_eq!(entry_icon(Kind::Blocked), 2);
+        }
+
+        #[test]
+        fn explicit_windows_cli_path_survives_theme() {
+            for path in [
+                r"C:\",
+                r"D:\",
+                r"D:\UIT\lite-shell\lite-shell-v0.1",
+                r"D:\Tài liệu\Folder name",
+            ] {
+                let args =
+                    parse_cli(["--theme", "dark", path].into_iter().map(OsString::from)).unwrap();
+                assert_eq!(args.theme, FmTheme::Dark);
+                assert_eq!(args.start.unwrap().as_os_str(), OsStr::new(path));
+                assert_eq!(
+                    directory_form(OsStr::new(path)),
+                    Ok(DirectoryForm::DriveAbsolute)
+                );
+            }
+        }
+        #[test]
+        fn directory_address_grammar_and_startup_gate() {
+            for p in [".", r"folder\Tài liệu", "relative path"] {
+                assert_eq!(directory_form(p.as_ref()), Ok(DirectoryForm::Relative));
+            }
+            for p in [
+                "",
+                r"D:relative",
+                r"\root",
+                r"\\server\folder",
+                r"\\?\D:\folder",
+                r"D:\..\file",
+                r"D:\CON",
+                r"D:\file:ads",
+                "D:\\foo\u{202e}bar",
+            ] {
+                assert!(directory_form(p.as_ref()).is_err(), "{p:?}");
+            }
+            assert_eq!(
+                go_address_intent(false, r"D:\UIT".as_ref()),
+                GoAddress::IgnoreBeforeReady
+            );
+            assert_eq!(
+                go_address_intent(true, "".as_ref()),
+                GoAddress::RestoreCurrent
+            );
+            assert_eq!(
+                go_address_intent(true, r"D:\UIT".as_ref()),
+                GoAddress::Navigate
+            );
+            assert!(!navigation_events_allowed(false, false));
+            assert!(!navigation_events_allowed(true, true));
+            assert!(navigation_events_allowed(true, false));
+        }
+        #[cfg(windows)]
+        #[test]
+        fn windows_path_semantics_compile_and_run() {
+            use std::path::{Component, Path, Prefix};
+            for p in [r"C:\", r"D:\", r"D:\Tài liệu\Folder name"] {
+                let path = Path::new(p);
+                assert!(path.is_absolute());
+                assert!(
+                    matches!(path.components().next(),Some(Component::Prefix(x))if matches!(x.kind(),Prefix::Disk(_)))
+                );
+                assert_eq!(
+                    directory_form(path.as_os_str()),
+                    Ok(DirectoryForm::DriveAbsolute)
+                );
+            }
+            assert!(!Path::new(r"D:relative").is_absolute());
+            assert_eq!(
+                Path::new(r"D:\UIT").join("Folder name"),
+                Path::new(r"D:\UIT\Folder name")
+            );
         }
     }
 }
