@@ -20,7 +20,13 @@ use windows_sys::Win32::{
         Com::*, DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*,
         Threading::CreateMutexW,
     },
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
+    UI::{
+        Controls::{GetComboBoxInfo, COMBOBOXINFO},
+        HiDpi::*,
+        Input::KeyboardAndMouse::*,
+        Shell::ShellExecuteW,
+        WindowsAndMessaging::*,
+    },
 };
 const CLASS: &str = "LiteShell.Files.v01";
 const LAYOUT: u32 = WM_APP + 17;
@@ -37,6 +43,11 @@ const DRIVE: usize = 110;
 const GO: usize = 111;
 const SORT: usize = 112;
 const DIRECTION: usize = 113;
+const COPY_NAME: usize = 115;
+const PINS: usize = 116;
+const PIN_HERE: usize = 117;
+const PIN_OPEN: usize = 118;
+const PIN_REMOVE: usize = 119;
 const MAX_PATH_CHARS: usize = 32767;
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
@@ -190,8 +201,8 @@ fn list_dir(path: &Path) -> io::Result<(Vec<Entry>, bool, usize)> {
     }
     Ok((result, capped, skipped))
 }
-fn copy_path(owner: HWND, p: &Path) -> io::Result<()> {
-    let src = wide(p.as_os_str());
+fn copy_text(owner: HWND, text: &OsStr) -> io::Result<()> {
+    let src = wide(text);
     // A moveable allocation belongs to the clipboard ONLY once SetClipboardData succeeds.
     unsafe {
         let mem = GlobalAlloc(GMEM_MOVEABLE, src.len() * 2);
@@ -318,6 +329,13 @@ struct Ui {
     up: HWND,
     open: HWND,
     copy: HWND,
+    copy_name: HWND,
+    pinbox: HWND,
+    pinhere: HWND,
+    pinopen: HWND,
+    pinremove: HWND,
+    pinlabel: HWND,
+    pins: Pins,
     search: HWND,
     list: HWND,
     path: HWND,
@@ -359,7 +377,7 @@ impl Drop for Ui {
     }
 }
 impl Ui {
-    fn controls(&self) -> [HWND; 14] {
+    fn controls(&self) -> [HWND; 20] {
         [
             self.back,
             self.forward,
@@ -369,6 +387,12 @@ impl Ui {
             self.go,
             self.open,
             self.copy,
+            self.copy_name,
+            self.pinbox,
+            self.pinhere,
+            self.pinopen,
+            self.pinremove,
+            self.pinlabel,
             self.sortbox,
             self.direction,
             self.search,
@@ -422,7 +446,7 @@ impl Ui {
             let put = |h, x, y, w: i32, hh: i32| {
                 MoveWindow(h, x, y, w.max(1), hh.max(1), 1);
             };
-            let too_small = width < u(550) || height < u(220);
+            let too_small = width < u(620) || height < u(250);
             if too_small != self.small {
                 self.small = too_small;
                 for h in self.controls() {
@@ -439,17 +463,29 @@ impl Ui {
             self.status(self.list_error);
             put(self.back, u(8), u(8), u(57), u(27));
             put(self.forward, u(70), u(8), u(69), u(27));
-            put(self.up, u(144), u(8), u(47), u(27));
-            put(self.drive, u(196), u(8), u(66), u(220));
-            put(self.path, u(267), u(8), width - u(332), u(27));
+            put(self.up, u(144), u(8), u(69), u(27));
+            put(self.drive, u(218), u(8), u(66), u(220));
+            put(self.path, u(289), u(8), width - u(354), u(27));
             put(self.go, width - u(60), u(8), u(52), u(27));
             put(self.open, u(8), u(42), u(58), u(27));
-            put(self.copy, u(71), u(42), u(81), u(27));
-            put(self.sortbox, u(157), u(42), u(121), u(145));
-            put(self.direction, u(283), u(42), u(59), u(27));
-            put(self.search, u(347), u(42), width - u(355), u(27));
-            put(self.heading, u(12), u(77), width - u(24), u(19));
-            put(self.list, u(8), u(96), width - u(16), height - u(130));
+            put(self.copy, u(71), u(42), u(80), u(27));
+            put(self.copy_name, u(156), u(42), u(86), u(27));
+            put(self.sortbox, u(247), u(42), u(111), u(145));
+            put(self.direction, u(363), u(42), u(79), u(27));
+            put(self.search, u(447), u(42), width - u(455), u(27));
+            put(self.pinlabel, u(12), u(78), u(94), u(25));
+            put(self.pinbox, u(108), u(76), width - u(365), u(220));
+            put(self.pinopen, width - u(252), u(76), u(80), u(27));
+            put(self.pinhere, width - u(167), u(76), u(77), u(27));
+            put(self.pinremove, width - u(85), u(76), u(77), u(27));
+            SendMessageW(
+                self.pinbox,
+                CB_SETDROPPEDWIDTH,
+                (width - u(124)).max(u(255)) as usize,
+                0,
+            );
+            put(self.heading, u(12), u(111), width - u(24), u(19));
+            put(self.list, u(8), u(130), width - u(16), height - u(164));
             put(self.status, u(10), height - u(29), width - u(20), u(25));
             // Tab stops are in dialog units; leave room for a 16-char UTC date.
             let stops = [72i32, 180i32];
@@ -510,6 +546,71 @@ impl Ui {
         self.sync_drive();
         Ok(())
     }
+
+    fn pin_index(&self) -> Option<usize> {
+        let idx = unsafe { SendMessageW(self.pinbox, CB_GETCURSEL, 0, 0) };
+        usize::try_from(idx)
+            .ok()
+            .filter(|i| *i < self.pins.paths().len())
+    }
+    fn pin_buttons(&self) {
+        let selected = self.pin_index().is_some() as i32;
+        unsafe {
+            EnableWindow(self.pinopen, selected);
+            EnableWindow(self.pinremove, selected);
+        }
+    }
+    fn refresh_pins(&mut self, preferred: Option<usize>) -> io::Result<()> {
+        let names: Vec<_> = self
+            .pins
+            .paths()
+            .iter()
+            .map(|p| label(p.as_os_str()))
+            .collect();
+        if let Err(e) = fill_combo(self.pinbox, &names) {
+            unsafe {
+                SendMessageW(self.pinbox, CB_RESETCONTENT, 0, 0);
+            }
+            self.pin_buttons();
+            return Err(e);
+        }
+        let i = preferred
+            .filter(|i| *i < names.len())
+            .or_else(|| (!names.is_empty()).then_some(0));
+        unsafe {
+            SendMessageW(self.pinbox, CB_SETCURSEL, i.unwrap_or(usize::MAX), 0);
+        }
+        self.pin_buttons();
+        Ok(())
+    }
+    fn pin_here(&mut self) -> io::Result<()> {
+        if !guard_local(&self.cwd)?.is_dir() {
+            return Err(err("Current directory cannot be pinned."));
+        }
+        let result = self.pins.add(self.cwd.clone());
+        let preferred = self.pins.paths().iter().position(|p| p == &self.cwd);
+        self.refresh_pins(preferred)?;
+        self.message(match result {
+            PinResult::Added => "Pinned for this session only.",
+            PinResult::Duplicate => "Current folder is already pinned.",
+            PinResult::Full => "12 session pins maximum; remove one first.",
+        });
+        Ok(())
+    }
+    fn pin_open(&mut self) -> io::Result<()> {
+        let idx = self.pin_index().ok_or_else(|| err("Select a pin first."))?;
+        let path = self.pins.paths()[idx].clone();
+        // Every saved path is revalidated; a removable drive may have changed.
+        self.enter(path)
+    }
+    fn pin_remove(&mut self) -> io::Result<()> {
+        let idx = self.pin_index().ok_or_else(|| err("Select a pin first."))?;
+        self.pins.remove(idx);
+        let next = idx.min(self.pins.paths().len().saturating_sub(1));
+        self.refresh_pins(Some(next))?;
+        self.message("Session pin removed. No files changed.");
+        Ok(())
+    }
     fn status(&self, allocation_error: bool) {
         let n = self.visible.len();
         let bytes = size_text(bytes_in_view(&self.entries, &self.visible));
@@ -524,7 +625,7 @@ impl Ui {
             format!(" | {}", selected.chars().take(32).collect::<String>())
         };
         self.message(&format!(
-            "{n} / {} entries | known file size: {bytes}{}{}{}{}",
+            "{n} / {} entries{}{}{} | files: {bytes}{}",
             self.entries.len(),
             if self.capped {
                 " | first 4096 only"
@@ -631,10 +732,7 @@ impl Ui {
     fn resort(&mut self) {
         order(&mut self.entries, self.sort);
         unsafe {
-            SetWindowTextW(
-                self.direction,
-                w(if self.sort.descending { "Desc" } else { "Asc" }).as_ptr(),
-            );
+            SetWindowTextW(self.direction, w(direction_text(self.sort)).as_ptr());
         }
         self.refresh();
     }
@@ -646,13 +744,18 @@ impl Ui {
         };
         self.resort();
     }
-    fn selected(&self) -> io::Result<(PathBuf, Kind)> {
+    fn selected_entry(&self) -> io::Result<&Entry> {
         let idx = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
         let &item = usize::try_from(idx)
             .ok()
             .and_then(|i| self.visible.get(i))
             .ok_or_else(|| err("Select an entry first."))?;
-        let e = &self.entries[item];
+        self.entries
+            .get(item)
+            .ok_or_else(|| err("Selection is no longer available."))
+    }
+    fn selected(&self) -> io::Result<(PathBuf, Kind)> {
+        let e = self.selected_entry()?;
         Ok((self.cwd.join(&e.name), e.kind))
     }
     fn activate(&mut self) -> io::Result<()> {
@@ -689,9 +792,190 @@ impl Ui {
         Ok(())
     }
     fn copy(&self) -> io::Result<()> {
-        copy_path(self.root, &self.selected()?.0)?;
+        copy_text(self.root, self.selected()?.0.as_os_str())?;
         self.message("Path copied to clipboard.");
         Ok(())
+    }
+    fn copy_name(&self) -> io::Result<()> {
+        copy_text(self.root, &self.selected_entry()?.name)?;
+        self.message("Name copied to clipboard.");
+        Ok(())
+    }
+
+    fn focus_kind(&self, h: HWND) -> (Focus, HWND) {
+        if h == self.root {
+            return (Focus::Root, h);
+        }
+        if h == self.list {
+            return (Focus::List, h);
+        }
+        if h == self.path {
+            return (Focus::Address, h);
+        }
+        if h == self.search {
+            return (Focus::Filter, h);
+        }
+        for combo in [self.drive, self.sortbox, self.pinbox] {
+            let mut info: COMBOBOXINFO = unsafe { std::mem::zeroed() };
+            info.cbSize = std::mem::size_of_val(&info) as u32;
+            let own = h == combo
+                || unsafe { IsChild(combo, h) } != 0
+                || (unsafe { GetComboBoxInfo(combo, &mut info) } != 0
+                    && (!info.hwndList.is_null()
+                        && (info.hwndList == h || unsafe { IsChild(info.hwndList, h) } != 0)));
+            if own {
+                let popup = unsafe { SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) } != 0;
+                return (
+                    if popup {
+                        Focus::ComboPopup
+                    } else {
+                        Focus::Combo
+                    },
+                    combo,
+                );
+            }
+        }
+        if [
+            self.back,
+            self.forward,
+            self.up,
+            self.go,
+            self.open,
+            self.copy,
+            self.copy_name,
+            self.direction,
+            self.pinopen,
+            self.pinhere,
+            self.pinremove,
+        ]
+        .contains(&h)
+        {
+            return (Focus::Button, h);
+        }
+        (Focus::Other, h)
+    }
+    fn tab_from(&self, h: HWND, reverse: bool) {
+        let group = [
+            self.back,
+            self.forward,
+            self.up,
+            self.drive,
+            self.path,
+            self.go,
+            self.open,
+            self.copy,
+            self.copy_name,
+            self.sortbox,
+            self.direction,
+            self.search,
+            self.pinbox,
+            self.pinopen,
+            self.pinhere,
+            self.pinremove,
+            self.list,
+        ];
+        let mut i =
+            group
+                .iter()
+                .position(|x| *x == h)
+                .unwrap_or(if reverse { 0 } else { group.len() - 1 });
+        let step = if reverse { group.len() - 1 } else { 1 };
+        for _ in 0..group.len() {
+            i = (i + step) % group.len();
+            if unsafe { IsWindowEnabled(group[i]) } != 0
+                && unsafe { IsWindowVisible(group[i]) } != 0
+            {
+                unsafe {
+                    SetFocus(group[i]);
+                }
+                break;
+            }
+        }
+    }
+    fn keyboard(&mut self, m: &MSG) -> Option<io::Result<()>> {
+        if self.small {
+            return None;
+        }
+        let key = match m.wParam as u16 {
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_UP => Key::Up,
+            VK_TAB => Key::Tab,
+            VK_RETURN => Key::Enter,
+            VK_BACK => Key::Backspace,
+            0x43 => Key::C,
+            0x44 => Key::D,
+            0x4c => Key::L,
+            VK_F5 => Key::F5,
+            _ => Key::Other,
+        };
+        // SYSKEYDOWN carries Alt state at the time the message was generated.
+        // Use the target HWND, including a combo's internal child/popup, not
+        // an arbitrary foreground window. AltGr (Ctrl+Alt) remains text input.
+        let modifiers = Modifiers {
+            control: unsafe { GetKeyState(VK_CONTROL as i32) } < 0,
+            alt: (m.message == WM_SYSKEYDOWN && m.lParam & (1isize << 29) != 0)
+                || unsafe { GetKeyState(VK_MENU as i32) } < 0,
+            shift: unsafe { GetKeyState(VK_SHIFT as i32) } < 0,
+        };
+        let (focus, owner) = self.focus_kind(m.hwnd);
+        let action = shortcut(focus, key, modifiers)?;
+        // Held keys must not repeatedly open files or traverse a long history.
+        let repeated = m.lParam & (1isize << 30) != 0;
+        if repeated
+            && !matches!(
+                action,
+                Shortcut::Tab(_)
+                    | Shortcut::FocusAddress
+                    | Shortcut::FocusFilter
+                    | Shortcut::FocusList
+            )
+        {
+            return Some(Ok(()));
+        }
+        let result = match action {
+            Shortcut::Travel(d) => self.travel(d),
+            Shortcut::Parent => self.up(),
+            Shortcut::Tab(reverse) => {
+                self.tab_from(owner, reverse);
+                Ok(())
+            }
+            Shortcut::FocusAddress => {
+                unsafe {
+                    SetFocus(self.path);
+                    SendMessageW(self.path, 0x00b1, 0, -1);
+                }
+                Ok(())
+            }
+            Shortcut::FocusFilter => {
+                unsafe {
+                    SetFocus(self.search);
+                }
+                Ok(())
+            }
+            Shortcut::FocusList => {
+                unsafe {
+                    SetFocus(self.list);
+                }
+                Ok(())
+            }
+            Shortcut::Activate => self.activate(),
+            Shortcut::GoAddress => self.go_address(),
+            Shortcut::CopyPath => self.copy(),
+            Shortcut::CopyName => self.copy_name(),
+            Shortcut::Refresh => self
+                .reload_drives()
+                .and_then(|_| self.enter(self.cwd.clone())),
+            Shortcut::ClickButton => {
+                unsafe {
+                    if IsWindowEnabled(owner) != 0 {
+                        SendMessageW(owner, BM_CLICK, 0, 0);
+                    }
+                }
+                Ok(())
+            }
+        };
+        Some(result)
     }
     fn command(&mut self, wp: usize, lp: isize) -> io::Result<()> {
         let id = wp & 0xffff;
@@ -714,6 +998,18 @@ impl Ui {
             UP if h == self.up && n == 0 => self.up(),
             OPEN if h == self.open && n == 0 => self.activate(),
             COPY if h == self.copy && n == 0 => self.copy(),
+            COPY_NAME if h == self.copy_name && n == 0 => self.copy_name(),
+            PIN_HERE if h == self.pinhere && n == 0 => self.pin_here(),
+            PIN_OPEN if h == self.pinopen && n == 0 => self.pin_open(),
+            PIN_REMOVE if h == self.pinremove && n == 0 => self.pin_remove(),
+            PINS if h == self.pinbox
+                && (n == CBN_SELCHANGE as usize
+                    || n == CBN_SELENDOK as usize
+                    || n == CBN_SELENDCANCEL as usize) =>
+            {
+                self.pin_buttons();
+                Ok(())
+            }
             SEARCH if h == self.search && n == EN_CHANGE as usize => {
                 self.refresh();
                 Ok(())
@@ -750,6 +1046,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     let first = match start {
+        Some(p) if p.is_absolute() => p,
         Some(p) => resolve_path(&env::current_dir()?, p)?,
         None => [
             env::var_os("USERPROFILE").map(PathBuf::from),
@@ -835,7 +1132,15 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             0,
             instance,
         )?,
-        direction: child(root, "BUTTON", "Asc", DIRECTION, WS_TABSTOP, 0, instance)?,
+        direction: child(
+            root,
+            "BUTTON",
+            direction_text(Sort::default()),
+            DIRECTION,
+            WS_TABSTOP,
+            0,
+            instance,
+        )?,
         heading: child(
             root,
             "STATIC",
@@ -848,9 +1153,38 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         drives: Vec::new(),
         history: History::default(),
         sort: Sort::default(),
-        up: child(root, "BUTTON", "Up", UP, WS_TABSTOP, 0, instance)?,
+        up: child(root, "BUTTON", "Parent", UP, WS_TABSTOP, 0, instance)?,
         open: child(root, "BUTTON", "Open", OPEN, WS_TABSTOP, 0, instance)?,
         copy: child(root, "BUTTON", "Copy path", COPY, WS_TABSTOP, 0, instance)?,
+        copy_name: child(
+            root,
+            "BUTTON",
+            "Copy name",
+            COPY_NAME,
+            WS_TABSTOP,
+            0,
+            instance,
+        )?,
+        pinbox: child(
+            root,
+            "COMBOBOX",
+            "",
+            PINS,
+            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+            0,
+            instance,
+        )?,
+        pinhere: child(
+            root, "BUTTON", "Pin here", PIN_HERE, WS_TABSTOP, 0, instance,
+        )?,
+        pinopen: child(
+            root, "BUTTON", "Open pin", PIN_OPEN, WS_TABSTOP, 0, instance,
+        )?,
+        pinremove: child(
+            root, "BUTTON", "Remove", PIN_REMOVE, WS_TABSTOP, 0, instance,
+        )?,
+        pinlabel: child(root, "STATIC", "Session pins", 120, 0x80, 0, instance)?,
+        pins: Pins::default(),
         search: child(
             root,
             "EDIT",
@@ -910,6 +1244,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         );
     }
     ui.reload_drives()?;
+    ui.refresh_pins(None)?;
     ui.enter(first)?;
     ui.layout();
     unsafe {
@@ -936,82 +1271,8 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             continue;
         }
         if m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN {
-            let key = m.wParam as u16;
-            let focus = unsafe { GetFocus() };
-            let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-            let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
-            if !ui.small && m.message == WM_KEYDOWN && key == VK_TAB {
-                let group = [
-                    ui.back,
-                    ui.forward,
-                    ui.up,
-                    ui.drive,
-                    ui.path,
-                    ui.go,
-                    ui.open,
-                    ui.copy,
-                    ui.sortbox,
-                    ui.direction,
-                    ui.search,
-                    ui.list,
-                ];
-                let mut i = group.iter().position(|h| *h == focus).unwrap_or(0);
-                let step = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
-                    group.len() - 1
-                } else {
-                    1
-                };
-                for _ in 0..group.len() {
-                    i = (i + step) % group.len();
-                    if unsafe { IsWindowEnabled(group[i]) } != 0 {
-                        unsafe {
-                            SetFocus(group[i]);
-                        }
-                        break;
-                    }
-                }
-                continue;
-            }
-            if !ui.small && ctrl && key == 0x4c {
-                unsafe {
-                    SetFocus(ui.search);
-                }
-                continue;
-            }
-            if !ui.small && alt && key == 0x44 {
-                unsafe {
-                    SetFocus(ui.path);
-                    SendMessageW(ui.path, 0x00b1, 0, -1);
-                }
-                continue;
-            }
-            if key == VK_RETURN && focus == ui.search {
-                unsafe {
-                    SetFocus(ui.list);
-                }
-                continue;
-            }
-            let r = if alt && key == VK_LEFT {
-                Some(ui.travel(Travel::Back))
-            } else if alt && key == VK_RIGHT {
-                Some(ui.travel(Travel::Forward))
-            } else if alt && key == VK_UP {
-                Some(ui.up())
-            } else if focus == ui.path && key == VK_RETURN {
-                Some(ui.go_address())
-            } else if focus == ui.list && key == VK_RETURN {
-                Some(ui.activate())
-            } else if focus == ui.list && key == VK_BACK {
-                Some(ui.up())
-            } else if ctrl && key == 0x43 && focus == ui.list {
-                Some(ui.copy())
-            } else if key == VK_F5 {
-                Some(ui.reload_drives().and_then(|_| ui.enter(ui.cwd.clone())))
-            } else {
-                None
-            };
-            if let Some(r) = r {
-                if let Err(e) = r {
+            if let Some(result) = ui.keyboard(&m) {
+                if let Err(e) = result {
                     ui.message(&e.to_string());
                 }
                 continue;

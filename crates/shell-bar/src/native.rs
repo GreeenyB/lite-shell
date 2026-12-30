@@ -1,10 +1,10 @@
 //! Native GDI bar. Model updates occur only in the main pump. WndProc reads a
 //! frame snapshot and queues immutable, bounded click identities (never pointers).
 use super::{
-    layout::{menu, place, Item, Slots},
+    layout::{format_clock, menu, place, Item, Slots},
     stable_windows, BarModule,
 };
-use shell_core::{Action, Context, Edge, Event, Module, PinnedApp, Theme, WindowInfo};
+use shell_core::{Action, ClockFormat, Context, Edge, Event, Module, PinnedApp, Theme, WindowInfo};
 use shell_platform::{
     AppBar, Instance, Replacement, WindowAction, WindowEvents, WINDOWS_CHANGED as CHANGE,
 };
@@ -12,7 +12,8 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     io,
-    mem::zeroed,
+    io::Write as _,
+    mem::{size_of, zeroed},
     panic::{catch_unwind, AssertUnwindSafe},
     process::{Command, Stdio},
     ptr::{null, null_mut},
@@ -24,6 +25,10 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
     UI::{
+        Controls::{
+            InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TTF_SUBCLASS,
+            TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+        },
         HiDpi::{
             GetDpiForWindow, SetProcessDpiAwarenessContext,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -36,12 +41,15 @@ const CLICK: u32 = WM_APP + 52;
 const REPOSITION: u32 = WM_APP + 53;
 const CALLBACK: u32 = WM_APP + 54;
 const STOP: u32 = WM_APP + 55;
+const TIP_REFRESH: u32 = WM_APP + 56;
+const DISPLAY_CHANGE: u32 = WM_APP + 57;
 const REFRESH: usize = 0x432;
 const HEALTH: usize = 0x431;
 const ICON_CAP: usize = 64;
 const ICONS_PER_FRAME: usize = 4;
 const VISIBLE_ICON_CAP: usize = 32;
 const HIT_CAP: usize = 32;
+const TIP_CAP: usize = 64;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -219,7 +227,150 @@ struct Frame {
     height: i32,
     dpi: u32,
 }
+/// Only visible, actually ellipsized window labels become native tooltip tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TipCandidate {
+    left: i32,
+    right: i32,
+    height: i32,
+    identity: Identity,
+    label: String,
+}
+struct NativeTips {
+    hwnd: HWND,
+    texts: Vec<Box<[u16]>>,
+}
+impl NativeTips {
+    fn create(parent: HWND, candidates: &[TipCandidate], dpi: u32) -> io::Result<Self> {
+        unsafe {
+            let init = INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            };
+            if InitCommonControlsEx(&init) == 0 {
+                return Err(fail("native tooltip controls unavailable"));
+            }
+            let class = wide("tooltips_class32");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                parent,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut tips = Self {
+                hwnd,
+                texts: Vec::with_capacity(candidates.len()),
+            };
+            SendMessageW(hwnd, TTM_SETMAXTIPWIDTH, 0, scale(640, dpi) as isize);
+            for (i, c) in candidates.iter().enumerate() {
+                // TTM_ADDTOOLW copies the tool descriptor, but may retain the
+                // title pointer. The boxed UTF-16 storage stays fixed until
+                // this entire tooltip window is destroyed.
+                tips.texts.push(wide(&c.label).into_boxed_slice());
+                let text = tips.texts.last_mut().expect("inserted native title");
+                let mut tool: TTTOOLINFOW = zeroed();
+                tool.cbSize = size_of::<TTTOOLINFOW>() as u32;
+                tool.uFlags = TTF_SUBCLASS;
+                tool.hwnd = parent;
+                tool.uId = i + 1;
+                tool.rect = RECT {
+                    left: c.left,
+                    top: 0,
+                    right: c.right,
+                    bottom: c.height,
+                };
+                tool.lpszText = text.as_mut_ptr();
+                if SendMessageW(hwnd, TTM_ADDTOOLW, 0, &tool as *const _ as isize) == 0 {
+                    return Err(fail("native tooltip tool rejected"));
+                }
+            }
+            Ok(tips)
+        }
+    }
+}
+impl NativeTips {
+    fn close(&mut self) -> bool {
+        // Same GUI thread; successful DestroyWindow releases all tooltip
+        // subclass/tool pointers before the title boxes are freed.
+        unsafe {
+            if !self.hwnd.is_null()
+                && IsWindow(self.hwnd) != 0
+                && DestroyWindow(self.hwnd) == 0
+                && IsWindow(self.hwnd) != 0
+            {
+                return false;
+            }
+        }
+        self.hwnd = null_mut();
+        true
+    }
+}
+impl Drop for NativeTips {
+    fn drop(&mut self) {
+        if !self.close() {
+            // If USER32 refuses to destroy the control, preserve the title
+            // storage before any diagnostic. The process exit reclaims it.
+            std::mem::forget(std::mem::take(&mut self.texts));
+            let _ = writeln!(io::stderr().lock(), "native tooltip destruction failed");
+        }
+    }
+}
+#[derive(Default)]
+struct Tips {
+    last: Vec<TipCandidate>,
+    dpi: u32,
+    native: Option<NativeTips>,
+    disabled: bool,
+}
+impl Tips {
+    fn sync(&mut self, parent: HWND) {
+        if self.disabled {
+            return;
+        }
+        let candidates = TIPS.with(|t| t.borrow().clone());
+        let d = dpi(parent);
+        if self.last == candidates && self.dpi == d {
+            return;
+        }
+        // No rebuild on clock/other repaints unless the clipped title set,
+        // its hit rectangle, identity, or display scale actually changed.
+        // Do not repeatedly allocate controls if destruction fails. Keep the
+        // old owned pointers alive and fall back to the text labels.
+        if self.native.as_mut().is_some_and(|old| !old.close()) {
+            self.disabled = true;
+            let _ = writeln!(
+                io::stderr().lock(),
+                "native tooltip disabled after control cleanup failure"
+            );
+            return;
+        }
+        drop(self.native.take());
+        self.dpi = d;
+        if !candidates.is_empty() {
+            match NativeTips::create(parent, &candidates, d) {
+                Ok(tips) => self.native = Some(tips),
+                Err(e) => {
+                    self.disabled = true;
+                    let _ = writeln!(io::stderr().lock(), "native title tooltip unavailable: {e}");
+                }
+            }
+        }
+        self.last = candidates;
+    }
+}
 thread_local! {
+    static TIPS:RefCell<Vec<TipCandidate>>=const {RefCell::new(Vec::new())};
     static FRAME:RefCell<Option<Frame>>=const {RefCell::new(None)};
     static PAINTED:RefCell<Vec<HitBox>>=const {RefCell::new(Vec::new())};
     static HITS:RefCell<VecDeque<(Button,Target)>>=const {RefCell::new(VecDeque::new())};
@@ -263,6 +414,7 @@ unsafe fn paint(hwnd: HWND) {
         FillRect(dc, &client, brush);
         let margin = scale(4, f.dpi).max(1);
         let pixels = scale(18, f.dpi).min(f.height - margin * 2).max(1);
+        let mut clipped = Vec::new();
         for t in &f.tiles {
             let mut rect = RECT {
                 left: t.hit.left,
@@ -334,8 +486,26 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 DT_CENTER
             };
+            let text = wide(&t.label);
+            if let Target::Window(id) = t.hit.target {
+                let mut extent = zeroed();
+                let measured =
+                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent)
+                        != 0;
+                if clipped.len() < TIP_CAP
+                    && !t.label.is_empty()
+                    && (!measured || extent.cx > rect.right - rect.left)
+                {
+                    clipped.push(TipCandidate {
+                        left: t.hit.left,
+                        right: t.hit.right,
+                        height: f.height,
+                        identity: id,
+                        label: t.label.clone(),
+                    });
+                }
+            }
             if rect.right > rect.left {
-                let text = wide(&t.label);
                 DrawTextW(
                     dc,
                     text.as_ptr(),
@@ -352,6 +522,18 @@ unsafe fn paint(hwnd: HWND) {
         // Clicks always reference the last completed paint, not a later
         // enumeration or unpainted pending layout.
         PAINTED.set(f.tiles.iter().map(|v| v.hit).collect());
+        let changed = TIPS.with(|t| {
+            let mut t = t.borrow_mut();
+            if *t == clipped {
+                false
+            } else {
+                *t = clipped;
+                true
+            }
+        });
+        if changed {
+            PostMessageW(hwnd, TIP_REFRESH, 0, 0);
+        }
     });
 }
 unsafe fn queue_click(h: HWND, button: Button, l: LPARAM) {
@@ -407,7 +589,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_DISPLAYCHANGE => {
+            PostMessageW(h, DISPLAY_CHANGE, 0, 0);
+            0
+        }
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
             PostMessageW(h, REPOSITION, 0, 0);
             0
         }
@@ -435,6 +621,7 @@ impl Drop for OwnedWindow {
             DestroyWindow(self.0);
         }
         FRAME.set(None);
+        TIPS.set(Vec::new());
         PAINTED.set(Vec::new());
         HITS.set(VecDeque::new());
     }
@@ -486,11 +673,13 @@ impl Drop for Font {
     }
 }
 
-fn now() -> String {
+fn now(clock: ClockFormat) -> String {
     unsafe {
         let mut t = zeroed();
         GetLocalTime(&mut t);
-        format!("{:02}:{:02}", t.wHour, t.wMinute)
+        format_clock(
+            clock, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+        )
     }
 }
 fn dims(h: HWND) -> (i32, i32) {
@@ -542,6 +731,7 @@ struct Selection {
 struct Ui<'a> {
     pins: &'a [PinnedApp],
     palette: Colors,
+    clock_format: ClockFormat,
     icons: IconCache,
     icons_pending: bool,
     page: usize,
@@ -550,10 +740,11 @@ struct Ui<'a> {
     notice: Option<(Instant, &'static str)>,
 }
 impl<'a> Ui<'a> {
-    fn new(pins: &'a [PinnedApp], palette: Colors) -> Self {
+    fn new(pins: &'a [PinnedApp], palette: Colors, clock_format: ClockFormat) -> Self {
         Self {
             pins,
             palette,
+            clock_format,
             icons: IconCache::default(),
             icons_pending: false,
             page: 0,
@@ -590,6 +781,7 @@ impl<'a> Ui<'a> {
                 self.pins.len(),
                 c.state.windows.len(),
                 self.page,
+                self.clock_format,
             )
         };
         self.page = self.page.min(pages.saturating_sub(1));
@@ -757,6 +949,7 @@ fn floating(h: HWND, edge: Edge) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // explicit startup options, no hidden global config
 pub fn run(
     files_enabled: bool,
     replace: bool,
@@ -765,11 +958,12 @@ pub fn run(
     hide_secondary: bool,
     edge: Edge,
     pins: &[PinnedApp],
+    clock_format: ClockFormat,
 ) -> io::Result<()> {
     let mut module = BarModule;
     let mut c = Context::default();
     c.state.files_enabled = files_enabled;
-    c.state.clock = now();
+    c.state.clock = now(clock_format);
     module
         .init(&mut c)
         .map_err(|e| io::Error::other(e.to_string()))?;
@@ -815,7 +1009,8 @@ pub fn run(
         let font = Font;
         font.set(dpi(h));
         let hooks = WindowEvents::install(h as isize)?;
-        let mut ui = Ui::new(pins, colors(theme));
+        let mut ui = Ui::new(pins, colors(theme), clock_format);
+        let mut tips = Tips::default();
         refresh_windows(&mut c, &mut ui);
         floating(h, edge)?;
         ui.frame(h, &c);
@@ -833,6 +1028,9 @@ pub fn run(
         let mut height = scaled(dpi(h));
         let mut ab = None;
         let result = (|| -> io::Result<()> {
+            if guard.as_ref().is_some_and(|g| !g.healthy()) {
+                return Err(fail("replacement topology changed before reservation"));
+            }
             if replace {
                 ab = Some(AppBar::register(h as isize, height, CALLBACK, bottom)?);
                 ui.frame(h, &c);
@@ -878,7 +1076,7 @@ pub fn run(
                                 label.to_string()
                             } else {
                                 ui.notice = None;
-                                now()
+                                now(clock_format)
                             };
                             let expired = ui.selection.is_some_and(|s| Instant::now() >= s.until);
                             if expired {
@@ -893,7 +1091,20 @@ pub fn run(
                                 .map_err(|e| io::Error::other(e.to_string()))?;
                             continue;
                         }
-                        REPOSITION => {
+                        TIP_REFRESH => {
+                            tips.sync(h);
+                            continue;
+                        }
+                        REPOSITION | DISPLAY_CHANGE => {
+                            // Never try to renegotiate a replacement across a
+                            // display change. Honor the independent watchdog,
+                            // drop AppBar first, and restore native taskbars.
+                            if replace
+                                && (msg.message == DISPLAY_CHANGE
+                                    || guard.as_ref().is_some_and(|g| !g.healthy()))
+                            {
+                                return Err(fail("display changed: replacement stopped; restart to apply topology"));
+                            }
                             let d = dpi(h);
                             let new_h = scaled(d);
                             if height != new_h {

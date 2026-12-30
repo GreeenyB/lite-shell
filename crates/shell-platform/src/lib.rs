@@ -6,6 +6,8 @@ mod edges;
 mod native;
 #[cfg(any(windows, test))]
 mod policy;
+#[cfg(any(windows, test))]
+mod topology;
 #[cfg(windows)]
 pub use native::*;
 

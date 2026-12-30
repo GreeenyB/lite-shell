@@ -1,4 +1,4 @@
-# lite-shell 0.2.0 • Windows x64
+# lite-shell 0.3.0 • Windows x64
 
 Thanh tác vụ Win32/GDI và trình duyệt tệp cục bộ bằng Rust, không cài dịch vụ hay đổi Windows shell. Mục tiêu là ít tài nguyên; đây **không phải** tuyên bố tiết kiệm RAM so với Explorer. Explorer vẫn chạy. Chỉ dùng bản thử trong tài khoản người dùng thông thường; không cần Run as Administrator.
 
@@ -31,7 +31,24 @@ Chỉ chọn **một** chế độ mỗi lần. Đóng --try trước khi dùng 
 
 **Khôi phục:** Exit hoặc Ctrl+C ở cửa sổ terminal của tiến trình. Nếu giao diện không phản hồi, chạy --restore trong terminal thứ hai; nếu cần, kết thúc riêng tiến trình giao diện trong Task Manager, **để helper còn chạy**. Trường hợp đã dừng cả hai, --restore là phương án cuối để yêu cầu các thanh Explorer hợp lệ hiện lại; không còn snapshot ban đầu nên có thể làm hiện cả thanh trước đó đã ẩn. Nếu Explorer treo thì dùng Ctrl+Shift+Esc → chọn Windows Explorer → Restart. Không kết thúc cả cây tiến trình trong thử nghiệm crash bình thường. Khi đăng xuất/khởi động lại, do không có thiết lập tự chạy, Windows tiếp tục dùng Explorer mặc định. Không hứa khôi phục tuyệt đối nếu Explorer lỗi, helper và app cùng bị kill hoặc phiên bị đóng bất thường.
 
-## Mới trong 0.2.0
+## Mới trong 0.3.0
+
+- `--check-config <file>`: chỉ đọc và kiểm tra TOML, schema và giới hạn trường. Không mở GUI, không khởi chạy, không thay đổi Explorer. Exit code 0 khi hợp lệ, 1 khi lỗi. Không cần EXE ghim tồn tại trên máy kiểm tra; đường dẫn và file được kiểm tra lại khi người dùng click pin.
+- `--print-default-config`: in TOML mặc định hợp lệ ra stdout, không tạo file hay GUI. Có thể chuyển vào file UTF-8 để chỉnh. Khóa vị trí đúng là `edge`, không phải `position`.
+- Chọn đồng hồ qua `clock_format`: `hm` (ví dụ 08:45, mặc định), `hms` (08:45:32), `ymd-hm` (2026-12-31 08:45) hoặc `dmy-hm` (31/12/2026 08:45). Đây là bốn preset hữu hạn, không chạy ký hiệu tùy ý. Tooltip Unicode native cho tiêu đề cửa sổ bị cắt khi rê chuột (tối đa 64 công cụ; chỉ khởi tạo khi cần, không thêm timer/hook toàn cục).
+- An toàn khi đổi cấu hình màn hình: chế độ --try cập nhật bố cục/DPI; ở --replace-bar, thay đổi topology màn hình làm ứng dụng thoát và thực hiện đường khôi phục trước khi người dùng chạy lại. Không re-hide taskbar mới do Explorer tạo.
+- FM cải thiện điều hướng bằng phím tắt trong native controls, thêm Copy name, Open parent và tối đa 12 favorites thư mục cục bộ trong phiên (Pin here, Open pin, Remove; không lưu đĩa).
+
+~~~powershell
+.\bin\lite-shell.exe --print-default-config
+.\bin\lite-shell.exe --check-config .\lite-shell.example.toml
+# Tạo một file config mới UTF-8 cho riêng bạn:
+.\bin\lite-shell.exe --print-default-config | Set-Content -Encoding utf8 .\my-settings.toml
+.\bin\lite-shell.exe --check-config .\my-settings.toml
+.\bin\lite-shell.exe --try --config .\my-settings.toml
+~~~
+
+## Tính năng thanh tác vụ
 
 - Icon của cửa sổ hiển thị cùng tên, tối đa 64 khóa cache (kể cả trường hợp không lấy được icon), tối đa 32 icon trong frame. Tối đa 4 lần truy vấn mỗi lần dựng frame, timeout 12 ms mỗi WM_GETICON, dùng timer sẵn có để bổ sung mục chưa tải. Nếu icon không có hoặc thay đổi khi HWND/PID không đổi, nút chữ hoặc icon đang cache vẫn dùng được. Không scan nền icon trên đĩa.
 - Click trái chuyển/thu nhỏ như trước. Click giữa thu nhỏ; click phải vào cửa sổ để chọn Restore / Minimize / Close / Cancel. Close gửi yêu cầu đóng bình thường; ứng dụng vẫn có thể hỏi lưu hoặc từ chối. Không kill tiến trình.
@@ -43,6 +60,7 @@ Ví dụ file TOML riêng (thay đường dẫn bằng **EXE GUI thực trên m�
 ~~~toml
 theme = "dark"
 edge = "bottom"
+clock_format = "hms"
 hide_secondary = false
 
 [modules]
@@ -55,7 +73,7 @@ path = 'C:\Tools\Editor\editor.exe'
 args = []
 ~~~
 
-Dấu nháy đơn quanh path giúp dùng dấu gạch chéo ngược Windows trực tiếp. Chỉ sửa config của chính mình và giữ ở thư mục tin cậy. Pins dùng `Command::new(path).args(args)` trực tiếp, không shell expansion, không tạo lệnh chuỗi, không gọi nâng quyền. Args là từng đối số, không phải câu lệnh. Chặn một số chương trình host lệnh/script thường gặp; không bảo đảm mọi ứng dụng được ghim hoặc các đối số của nó đều an toàn. Tệp EXE phải được người dùng tin cậy; file association và hành vi ứng dụng là ngoài giới hạn của lite-shell. Mặc định **không có pin nào**. Chưa thêm số RAM trực tiếp, lịch hoặc thumbnail trong bar để tránh phát sinh polling/tài nguyên chưa đo.
+Dấu nháy đơn quanh path giúp dùng dấu gạch chéo ngược Windows trực tiếp. Chỉ sửa config của chính mình và giữ ở thư mục tin cậy. Pins dùng `Command::new(path).args(args)` trực tiếp, không shell expansion, không tạo lệnh chuỗi, không gọi nâng quyền. Args là từng đối số, không phải câu lệnh. Chặn một số chương trình host lệnh/script thường gặp; không bảo đảm mọi ứng dụng được ghim hoặc các đối số của nó đều an toàn. Tệp EXE phải được người dùng tin cậy; file association và hành vi ứng dụng là ngoài giới hạn của lite-shell. Mặc định **không có pin nào**. Chưa thêm widget RAM, nút launcher riêng (pins hiện có vẫn dùng), danh mục app tìm kiếm hoặc thumbnail trong bar để tránh phát sinh polling/tài nguyên chưa đo.
 
 ## Trình duyệt tệp
 
@@ -81,9 +99,10 @@ Linux: `cargo test --workspace --locked`. Để cross-build cần std Rust cho `
 2. Mở FM, vào/lên thư mục có dấu, lọc, mở một .txt vô hại, copy path, F5; đóng FM và xác nhận PID riêng biến mất. Không mở tệp không tin cậy.
 3. Ghi nhận taskbar từng màn và work area ban đầu; chuẩn bị terminal để chạy --restore. Bật --replace-bar; kiểm tra maximize, Exit/ Ctrl+C. Lặp lại với --restore. Nếu sai, chưa dùng như giao diện hằng ngày.
 4. Trong VM/tài khoản thử, đóng riêng tiến trình thanh (không phải helper) và quan sát taskbar khôi phục. Thử khi Explorer restart hoặc thay đổi màn hình; thoát và mở lại nếu topology thay đổi. Kiểm tra có thể mở Task Manager. Không đặt ứng dụng vào Startup.
-5. Với v0.2: set edge=bottom trong --try (native tray vẫn hiển thị); thử pin EXE GUI tin cậy với/không args, từ chối file sai; mở một ứng dụng không có icon, đóng rồi mở nhiều cửa sổ, thử icon cache. Click phải rồi Cancel; click giữa và Restore; thử Close trên ứng dụng thử không có dữ liệu chưa lưu. FM thử chọn ổ, Back/Forward sau khi đi nhánh mới, sort tăng/giảm và Unicode dài, lọc và F5.
-6. Theo dõi USER objects và GDI objects trong Task Manager Details, cùng Private working set. Mở/đóng nhiều cửa sổ, lật trang, đổi focus để kiểm tra bộ nhớ/handle ổn định sau khi cache cập nhật, không tăng vô hạn.
-7. So sánh RAM và ghi lại build Windows, số màn/DPI, số cửa sổ, trạng thái FM, thời gian ổn định, cấu hình TOML. Đừng kết luận từ dung lượng EXE.
+5. Với bar: set edge=bottom trong --try (native tray vẫn hiển thị); thử pin EXE GUI tin cậy với/không args, từ chối file sai; mở một ứng dụng không có icon, đóng rồi mở nhiều cửa sổ, thử icon cache. Click phải rồi Cancel; click giữa và Restore; thử Close trên ứng dụng thử không có dữ liệu chưa lưu. FM thử chọn ổ, Back/Forward sau khi đi nhánh mới, sort tăng/giảm và Unicode dài, lọc và F5.
+6. Kiểm tra v0.3: `--print-default-config` rồi `--check-config` template; thử khóa sai position và giá trị clock không hợp lệ. Check-config không tạo cửa sổ. Rê chuột trên nút tên dài và đổi trang; thử tất cả preset clock, nhiều DPI. Trong VM, thử đổi độ phân giải/kết nối màn khi replacement để theo dõi đường khôi phục. Đừng kỳ vọng tự re-hide. FM thử Alt+Left/Right cả khi focus edit/list/combo, Copy name/path, Open parent và favorites; favorites mất khi đóng phiên.
+7. Theo dõi USER objects và GDI objects trong Task Manager Details, cùng Private working set. Mở/đóng nhiều cửa sổ, lật trang, đổi focus để kiểm tra bộ nhớ/handle ổn định sau khi cache cập nhật, không tăng vô hạn.
+8. So sánh RAM và ghi lại build Windows, số màn/DPI, số cửa sổ, trạng thái FM, thời gian ổn định, cấu hình TOML. Đừng kết luận từ dung lượng EXE.
 
 ### Đo RAM
 
@@ -105,4 +124,4 @@ CSV lưu `PrivateWorkingSetB` (RAM riêng đang resident), `PrivateBytesB` (comm
 
 Xem ARCHITECTURE.md để thêm module. Xem BUILD_REPORT.md để phân biệt phần đã test và phần cần test thật.
 
-V0.2 không thay Start/Search/notification area hoặc toàn bộ desktop. --try là overlay có thể che hàng pixel đầu của ứng dụng; --replace-bar mới xin giữ chỗ. Các nút trên thanh dùng chuột để tránh lấy focus khi đang gõ ở cửa sổ khác.
+V0.3 không thay Start/Search/notification area hoặc toàn bộ desktop. --try là overlay có thể che hàng pixel đầu của ứng dụng; --replace-bar mới xin giữ chỗ. Các nút trên thanh dùng chuột để tránh lấy focus khi đang gõ ở cửa sổ khác.

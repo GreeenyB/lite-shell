@@ -1,4 +1,4 @@
-# Architecture • 0.2
+# Architecture • 0.3
 
 One Cargo workspace; no background service, network runtime, plugin loader, graphics framework, or replacement of the login shell. Explorer.exe stays alive. Single interactive session, standard user, Windows 10/11 x64.
 
@@ -6,15 +6,15 @@ One Cargo workspace; no background service, network runtime, plugin loader, grap
 |---|---|
 | shell-core | Pure Rust: strict small TOML config, CLI, state, bounded action FIFO and Module trait; no Win32, threads, handles or unsafe. Portable unit tests run on Linux. |
 | shell-platform | Windows-only task/window inspection, feature-gated RAII out-of-context WinEvent subscription, activation, session singleton, stop event, authenticated child recovery helper, tray checks, edge-aware AppBar RAII, and direct pinned executable launch by explicit action. |
-| shell-bar | Core Module implementation maps clicks to actions. A native window runs GetMessage and draws with GDI. Out-of-context WinEvent hooks coalesce changes; the bar holds an owned, bounded live-window icon cache. Middle clicks and nonmodal context actions operate on captured HWND/PID identities so stale actions can be rejected; there is no loop enumerating windows on each clock tick. A low-frequency timer updates time/observes session health. |
+| shell-bar | Core Module implementation maps clicks to actions. A native window runs GetMessage and draws with GDI. Out-of-context WinEvent hooks coalesce changes; bounded clock presets and a native hover title do not require another global hook. The bar holds an owned, bounded live-window icon cache. Middle clicks and nonmodal context actions operate on captured HWND/PID identities so stale actions can be rejected; there is no loop enumerating windows on each clock tick. A low-frequency timer updates time/observes session health. |
 | shell-fm | Separate executable lite-fm.exe: native edit/list/button controls, bounded local directory model with finite history, local drive picker, and sort/filter metadata; explicit file actions. Standard OS file association, no shell command construction. |
 | shell-app | CLI/config composition root. Normal shell mode starts one bar; replacement adds a second, non-UI recovery process. --fm only starts the sibling process. |
 
 ## Lifecycle
 
-1. Parse flags; no flag or --try never hides Explorer or reserves the work area. Config may disable features but cannot authorize replacement.
+1. Parse flags; --check-config and --print-default-config return before Windows GUI/guard startup. No flag or --try never hides Explorer or reserves the work area. Config may disable features but cannot authorize replacement.
 2. Validate config and acquire a per-session mutex; initialize one optional Module with Context (small state store + bounded bus). Native events map into actions; domain code never receives pointers. Message pump sleeps when no work is pending.
-3. Only explicit --replace-bar arms the recovery child and snapshots genuinely visible Windows Explorer tray windows. Only the primary tray is selected unless the config explicitly opts into hiding secondary trays, which lack replacement bars. Child authenticates process and private-pipe handshake; no arbitrary HWNDs accepted on command line. It observes a real process handle (not PID reuse polling). If arming fails, replacement stops. After confirmation, the chosen top/bottom bar negotiates an AppBar work-area reservation on the primary monitor.
+3. Only explicit --replace-bar arms the recovery child and snapshots genuinely visible Windows Explorer tray windows. Only the primary tray is selected unless the config explicitly opts into hiding secondary trays, which lack replacement bars. Child authenticates process and private-pipe handshake; no arbitrary HWNDs accepted on command line. It observes a real process handle (not PID reuse polling). If arming fails, replacement stops. After confirmation, the chosen top/bottom bar negotiates an AppBar work-area reservation on the primary monitor. Replacement monitors actual display topology and returns to the native tray if topology changes; try mode derives layout from read-only work-area/monitor geometry.
 4. Normal stop removes the AppBar reservation and closes the helper pipe; the child re-shows surviving trays it hid. Rust drops run under panic=unwind. Console Ctrl+C requests normal exit. The helper handles abrupt parent termination; the parent detects helper exit and attempts restoration using its backup. Neither mechanism promises recovery after both are killed, a hung Explorer, a power failure or reboot.
 5. FM runs only when requested, not in-process, and has no daemon. Closing all FM processes releases their private memory. Runtime switches suppress behavior/allocations; they do not guarantee exactly zero additional resident bytes in a build containing a feature. Compile-time flags plus separate binaries are the way to exclude a module.
 

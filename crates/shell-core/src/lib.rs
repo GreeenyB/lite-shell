@@ -46,6 +46,27 @@ pub enum Edge {
     Top,
     Bottom,
 }
+/// Deliberately finite clock layouts; no format interpreter or locale dependency.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockFormat {
+    #[default]
+    Hm,
+    Hms,
+    YmdHm,
+    DmyHm,
+}
+pub const DEFAULT_CONFIG_TOML: &str = concat!(
+    "# lite-shell 0.3.0 default configuration\n",
+    "theme = \"dark\"\n",
+    "edge = \"top\"\n",
+    "clock_format = \"hm\"\n",
+    "hide_secondary = false\n",
+    "# Pins are empty by default; append [[pins]] tables to define trusted executables.\n",
+    "[modules]\n",
+    "bar = true\n",
+    "fm = true\n"
+);
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinnedApp {
@@ -62,6 +83,7 @@ pub struct Config {
     pub hide_secondary: bool,
     pub theme: Theme,
     pub edge: Edge,
+    pub clock_format: ClockFormat,
     pub pins: Vec<PinnedApp>,
     pub modules: Modules,
 }
@@ -71,7 +93,12 @@ impl Config {
             return Err(Error("config exceeds 16 KiB".into()));
         }
         let c: Self = toml::from_str(s.trim_start_matches('\u{feff}'))
-            .map_err(|e| Error(format!("Invalid config: {e}")))?;
+            .map_err(|e| {
+                let hint=if e.message().contains("unknown field") {
+                    "\nHint: use edge = \"top\" or \"bottom\" (not position). See --print-default-config for valid keys."
+                }else{""};
+                Error(format!("Invalid config: {e}{hint}"))
+            })?;
         if c.pins.len() > 8 {
             return Err(Error("at most 8 pins".into()));
         }
@@ -84,7 +111,7 @@ impl Config {
             }
             if !pin_shape(&pin.path.to_string_lossy()) {
                 return Err(Error(
-                    "pin path must be an absolute local drive-letter path ending .exe".into(),
+                    "pin must be an absolute local .exe application path (no device names, aliases or script hosts)".into(),
                 ));
             }
             if pin.args.len() > 16
@@ -106,6 +133,25 @@ fn hidden_char(c: char) -> bool {
     c.is_control()
         || matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
 }
+fn ordinary_pin_component(part: &str) -> bool {
+    let base = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].iter().any(|p| {
+        base.strip_prefix(p).is_some_and(|d| {
+            matches!(
+                d,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
 fn pin_shape(path: &str) -> bool {
     let b = path.as_bytes();
     if b.len() < 7
@@ -117,18 +163,31 @@ fn pin_shape(path: &str) -> bool {
         return false;
     }
     let rest = &path[3..];
-    rest.rsplit(['\\', '/'])
-        .next()
-        .is_some_and(|p| p.len() > 4 && p.as_bytes()[p.len() - 4..].eq_ignore_ascii_case(b".exe"))
-        && rest.split(['\\', '/']).all(|p| {
-            !p.is_empty()
-                && p != "."
-                && p != ".."
-                && !p.ends_with(['.', ' '])
-                && !p
-                    .chars()
-                    .any(|c| hidden_char(c) || r#"<>:"|?*"#.contains(c))
-        })
+    rest.rsplit(['\\', '/']).next().is_some_and(|p| {
+        p.len() > 4
+            && p.as_bytes()[p.len() - 4..].eq_ignore_ascii_case(b".exe")
+            && ![
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "wscript.exe",
+                "cscript.exe",
+                "mshta.exe",
+                "rundll32.exe",
+                "regsvr32.exe",
+            ]
+            .iter()
+            .any(|blocked| p.eq_ignore_ascii_case(blocked))
+    }) && rest.split(['\\', '/']).all(|p| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && !p.ends_with(['.', ' '])
+            && ordinary_pin_component(p)
+            && !p
+                .chars()
+                .any(|c| hidden_char(c) || r#"<>:"|?*"#.contains(c))
+    })
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -136,6 +195,8 @@ pub enum Mode {
     Replace,
     Restore,
     Files(Option<PathBuf>),
+    CheckConfig(PathBuf),
+    PrintDefaultConfig,
     Watchdog(u32),
     Help,
     Version,
@@ -157,6 +218,17 @@ pub fn parse_cli<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli> {
             "--restore" => Mode::Restore,
             "--help" | "-h" => Mode::Help,
             "--version" | "-V" => Mode::Version,
+            "--print-default-config" => Mode::PrintDefaultConfig,
+            "--check-config" => {
+                let path = it
+                    .next()
+                    .filter(|p| !p.is_empty() && !p.to_string_lossy().starts_with('-'))
+                    .ok_or_else(|| {
+                        Error("--check-config requires a local config file path".into())
+                    })?;
+                Mode::CheckConfig(path.into())
+            }
+
             "--fm" => {
                 let path = it
                     .next_if(|p| !p.to_string_lossy().starts_with('-'))
@@ -188,8 +260,10 @@ pub fn parse_cli<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli> {
         }
     }
     let mode = mode.unwrap_or(Mode::Try);
-    if matches!(mode, Mode::Watchdog(_) | Mode::Restore) && config.is_some() {
-        return Err(Error("Recovery modes do not use config".into()));
+    if config.is_some() && !matches!(mode, Mode::Try | Mode::Replace | Mode::Files(_)) {
+        return Err(Error(
+            "--config is only valid with --try, --replace-bar or --fm".into(),
+        ));
     }
     Ok(Cli { mode, config })
 }
@@ -435,5 +509,83 @@ command='execute'")
         )
         .is_err());
         assert!(Config::parse(&(cfg.to_owned() + r#"args=["\u0000"]"#)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod v03_tests {
+    use super::*;
+    #[test]
+    fn check_obvious_invalid_pins() {
+        for name in [
+            "NUL.exe",
+            "COM1.exe",
+            "LPT².exe",
+            "CMD.EXE",
+            "powershell.exe",
+        ] {
+            assert!(!pin_shape(&format!(r"C:\Apps\{name}")));
+        }
+    }
+    #[test]
+    fn printed_template_round_trips() {
+        assert_eq!(
+            Config::parse(DEFAULT_CONFIG_TOML).unwrap(),
+            Config::default()
+        )
+    }
+    #[test]
+    fn clock_values() {
+        for (input, fmt) in [
+            ("hm", ClockFormat::Hm),
+            ("hms", ClockFormat::Hms),
+            ("ymd-hm", ClockFormat::YmdHm),
+            ("dmy-hm", ClockFormat::DmyHm),
+        ] {
+            assert_eq!(
+                Config::parse(&format!("clock_format = '{input}'"))
+                    .unwrap()
+                    .clock_format,
+                fmt
+            )
+        }
+        assert!(Config::parse("clock_format='%n'").is_err());
+    }
+    #[test]
+    fn check_mode_preserves_path() {
+        assert_eq!(
+            parse_args(&["--check-config", "config with spaces.toml"])
+                .unwrap()
+                .mode,
+            Mode::CheckConfig("config with spaces.toml".into())
+        );
+    }
+    #[test]
+    fn no_gui_mode_mixes() {
+        for args in [
+            vec!["--check-config"],
+            vec!["--check-config", "--try"],
+            vec!["--check-config", "a.toml", "--replace-bar"],
+            vec!["--print-default-config", "--config", "a.toml"],
+            vec!["--config", "a.toml", "--check-config", "b.toml"],
+        ] {
+            assert!(parse_args(&args).is_err(), "{args:?}");
+        }
+    }
+    #[test]
+    fn print_mode() {
+        assert_eq!(
+            parse_args(&["--print-default-config"]).unwrap().mode,
+            Mode::PrintDefaultConfig
+        )
+    }
+    #[test]
+    fn wrong_position_explained() {
+        let msg = Config::parse("position='bottom'").unwrap_err().0;
+        assert!(
+            msg.contains("position")
+                && msg.contains("edge")
+                && msg.contains("--print-default-config")
+        );
     }
 }

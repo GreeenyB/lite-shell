@@ -245,6 +245,138 @@ mod model {
             .filter_map(|i| entries.get(*i).and_then(|e| e.size))
             .fold(0u64, u64::saturating_add)
     }
+
+    pub const PIN_LIMIT: usize = 12;
+    #[derive(Debug, Default)]
+    pub struct Pins {
+        paths: Vec<std::path::PathBuf>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PinResult {
+        Added,
+        Duplicate,
+        Full,
+    }
+    impl Pins {
+        pub fn paths(&self) -> &[std::path::PathBuf] {
+            &self.paths
+        }
+        pub fn add(&mut self, path: std::path::PathBuf) -> PinResult {
+            if self.paths.contains(&path) {
+                return PinResult::Duplicate;
+            }
+            if self.paths.len() >= PIN_LIMIT {
+                return PinResult::Full;
+            }
+            self.paths.push(path);
+            PinResult::Added
+        }
+        pub fn remove(&mut self, index: usize) -> bool {
+            if index >= self.paths.len() {
+                return false;
+            }
+            self.paths.remove(index);
+            true
+        }
+    }
+    pub fn direction_text(sort: Sort) -> &'static str {
+        match (sort.key, sort.descending) {
+            (SortKey::Name, false) => "↑ A-Z",
+            (SortKey::Name, true) => "↓ Z-A",
+            (SortKey::Size, false) => "↑ Small",
+            (SortKey::Size, true) => "↓ Large",
+            (SortKey::Modified, false) => "↑ Old",
+            (SortKey::Modified, true) => "↓ New",
+        }
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Focus {
+        Root,
+        List,
+        Address,
+        Filter,
+        Combo,
+        ComboPopup,
+        Button,
+        Other,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Key {
+        Left,
+        Right,
+        Up,
+        Tab,
+        Enter,
+        Backspace,
+        C,
+        D,
+        L,
+        F5,
+        Other,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Modifiers {
+        pub control: bool,
+        pub alt: bool,
+        pub shift: bool,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Shortcut {
+        Travel(Travel),
+        Parent,
+        Tab(bool),
+        FocusAddress,
+        FocusFilter,
+        FocusList,
+        Activate,
+        GoAddress,
+        CopyPath,
+        CopyName,
+        Refresh,
+        ClickButton,
+    }
+    pub fn shortcut(focus: Focus, key: Key, m: Modifiers) -> Option<Shortcut> {
+        // Do not hijack keys in another window, AltGr, or unknown modifiers.
+        if focus == Focus::Other || (m.alt && m.control) {
+            return None;
+        }
+        if focus == Focus::ComboPopup {
+            // Let the focused native dropdown commit/cancel its own selection;
+            // Tab still moves between controls. No history action races selection.
+            return if key == Key::Tab && !m.alt && !m.control {
+                Some(Shortcut::Tab(m.shift))
+            } else {
+                None
+            };
+        }
+        if m.alt {
+            return match key {
+                Key::Left => Some(Shortcut::Travel(Travel::Back)),
+                Key::Right => Some(Shortcut::Travel(Travel::Forward)),
+                Key::Up => Some(Shortcut::Parent),
+                Key::D => Some(Shortcut::FocusAddress),
+                _ => None,
+            };
+        }
+        if m.control {
+            return match (focus, key) {
+                (_, Key::L) => Some(Shortcut::FocusFilter),
+                (Focus::List, Key::C) if m.shift => Some(Shortcut::CopyName),
+                (Focus::List, Key::C) => Some(Shortcut::CopyPath),
+                _ => None,
+            };
+        }
+        match (focus, key) {
+            (_, Key::Tab) => Some(Shortcut::Tab(m.shift)),
+            (_, Key::F5) => Some(Shortcut::Refresh),
+            (Focus::Address, Key::Enter) => Some(Shortcut::GoAddress),
+            (Focus::Filter, Key::Enter) => Some(Shortcut::FocusList),
+            (Focus::List, Key::Enter) => Some(Shortcut::Activate),
+            (Focus::List, Key::Backspace) => Some(Shortcut::Parent),
+            (Focus::Button, Key::Enter) => Some(Shortcut::ClickButton),
+            _ => None,
+        }
+    }
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -404,6 +536,143 @@ mod model {
             assert_eq!(size_text(1536), "1.5 KiB");
             assert_eq!(size_text(1048576), "1.0 MiB");
             assert_eq!(size_text(u64::MAX), "16.0 EiB");
+        }
+
+        #[test]
+        fn pins_capacity_and_remove() {
+            let mut p = Pins::default();
+            for i in 0..PIN_LIMIT {
+                assert_eq!(p.add(format!("dir{i}").into()), PinResult::Added);
+            }
+            assert_eq!(p.add("dir0".into()), PinResult::Duplicate);
+            assert_eq!(p.add("extra".into()), PinResult::Full);
+            assert!(p.remove(0));
+            assert!(!p.remove(usize::MAX));
+            assert_eq!(p.add("extra".into()), PinResult::Added);
+            assert_eq!(p.paths().len(), PIN_LIMIT);
+            assert_eq!(p.paths()[0], std::path::PathBuf::from("dir1"));
+        }
+        #[test]
+        fn shortcuts_by_focus_and_modifiers() {
+            let alt = Modifiers {
+                alt: true,
+                ..Default::default()
+            };
+            let ctrl = Modifiers {
+                control: true,
+                ..Default::default()
+            };
+            let ctrl_shift = Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            };
+            let altgr = Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            };
+            let plain = Modifiers::default();
+            for f in [
+                Focus::Root,
+                Focus::List,
+                Focus::Filter,
+                Focus::Address,
+                Focus::Combo,
+                Focus::Button,
+            ] {
+                assert_eq!(
+                    shortcut(f, Key::Left, alt),
+                    Some(Shortcut::Travel(Travel::Back))
+                );
+                assert_eq!(
+                    shortcut(f, Key::Right, alt),
+                    Some(Shortcut::Travel(Travel::Forward))
+                );
+                assert_eq!(shortcut(f, Key::Up, alt), Some(Shortcut::Parent));
+                assert_eq!(shortcut(f, Key::Left, altgr), None);
+                assert_eq!(shortcut(f, Key::F5, plain), Some(Shortcut::Refresh));
+            }
+            assert_eq!(
+                shortcut(Focus::List, Key::C, ctrl),
+                Some(Shortcut::CopyPath)
+            );
+            assert_eq!(
+                shortcut(Focus::List, Key::C, ctrl_shift),
+                Some(Shortcut::CopyName)
+            );
+            assert_eq!(shortcut(Focus::Address, Key::C, ctrl), None);
+            assert_eq!(shortcut(Focus::Filter, Key::Backspace, plain), None);
+            assert_eq!(
+                shortcut(Focus::List, Key::Backspace, plain),
+                Some(Shortcut::Parent)
+            );
+            assert_eq!(
+                shortcut(Focus::Address, Key::Enter, plain),
+                Some(Shortcut::GoAddress)
+            );
+            assert_eq!(
+                shortcut(Focus::Filter, Key::Enter, plain),
+                Some(Shortcut::FocusList)
+            );
+            assert_eq!(shortcut(Focus::Combo, Key::Enter, plain), None);
+            assert_eq!(shortcut(Focus::Other, Key::Left, alt), None);
+            assert_eq!(shortcut(Focus::Combo, Key::Up, plain), None);
+            assert_eq!(
+                shortcut(Focus::Button, Key::Enter, plain),
+                Some(Shortcut::ClickButton)
+            );
+            assert_eq!(
+                shortcut(Focus::List, Key::D, alt),
+                Some(Shortcut::FocusAddress)
+            );
+            assert_eq!(
+                shortcut(Focus::List, Key::L, ctrl),
+                Some(Shortcut::FocusFilter)
+            );
+            assert_eq!(shortcut(Focus::Combo, Key::Other, plain), None);
+            assert_eq!(shortcut(Focus::ComboPopup, Key::Enter, plain), None);
+            assert_eq!(shortcut(Focus::ComboPopup, Key::Left, alt), None);
+            assert_eq!(
+                shortcut(Focus::ComboPopup, Key::Tab, plain),
+                Some(Shortcut::Tab(false))
+            );
+            assert_eq!(
+                shortcut(
+                    Focus::Root,
+                    Key::Tab,
+                    Modifiers {
+                        shift: true,
+                        ..plain
+                    }
+                ),
+                Some(Shortcut::Tab(true))
+            );
+        }
+        #[test]
+        fn direction_label_is_contextual() {
+            assert_eq!(direction_text(Sort::default()), "↑ A-Z");
+            assert_eq!(
+                direction_text(Sort {
+                    key: SortKey::Name,
+                    descending: true
+                }),
+                "↓ Z-A"
+            );
+            assert_eq!(
+                direction_text(Sort {
+                    key: SortKey::Size,
+                    descending: false
+                }),
+                "↑ Small"
+            );
+            assert_eq!(
+                direction_text(Sort {
+                    key: SortKey::Modified,
+                    descending: true
+                }),
+                "↓ New"
+            );
         }
     }
 }

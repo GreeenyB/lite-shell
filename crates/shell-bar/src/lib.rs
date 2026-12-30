@@ -34,6 +34,7 @@ impl Module for BarModule {
 
 #[cfg(any(windows, test))]
 mod layout {
+    use shell_core::ClockFormat;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Item {
         Files,
@@ -49,6 +50,30 @@ mod layout {
         Close,
     }
     pub type Slots = Vec<(i32, i32, Item)>;
+    pub fn clock_width(clock: ClockFormat) -> i32 {
+        match clock {
+            ClockFormat::Hm => 65,
+            ClockFormat::Hms => 90,
+            ClockFormat::YmdHm | ClockFormat::DmyHm => 176,
+        }
+    }
+    pub fn format_clock(
+        clock: ClockFormat,
+        y: u16,
+        mo: u16,
+        d: u16,
+        h: u16,
+        m: u16,
+        s: u16,
+    ) -> String {
+        match clock {
+            ClockFormat::Hm => format!("{h:02}:{m:02}"),
+            ClockFormat::Hms => format!("{h:02}:{m:02}:{s:02}"),
+            ClockFormat::YmdHm => format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}"),
+            ClockFormat::DmyHm => format!("{d:02}/{mo:02}/{y:04} {h:02}:{m:02}"),
+        }
+    }
+
     pub fn place(
         width: i32,
         dpi: u32,
@@ -56,6 +81,7 @@ mod layout {
         pins: usize,
         windows: usize,
         page: usize,
+        clock: ClockFormat,
     ) -> (Slots, usize) {
         let count = pins.saturating_add(windows);
         let scale = |n: i32| (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32;
@@ -68,7 +94,7 @@ mod layout {
             r -= c;
             s.push((r, width, Item::Close));
         }
-        let c = scale(65).min(r);
+        let c = scale(clock_width(clock)).min(r);
         if c > 0 {
             s.push((r - c, r, Item::Clock));
             r -= c;
@@ -165,6 +191,40 @@ pub use native::run;
 mod tests {
     use super::*;
     use layout::*;
+    use shell_core::ClockFormat;
+    #[test]
+    fn formats_exact_local_fields() {
+        for (fmt, expected) in [
+            (ClockFormat::Hm, "04:05"),
+            (ClockFormat::Hms, "04:05:06"),
+            (ClockFormat::YmdHm, "2026-01-02 04:05"),
+            (ClockFormat::DmyHm, "02/01/2026 04:05"),
+        ] {
+            assert_eq!(format_clock(fmt, 2026, 1, 2, 4, 5, 6), expected);
+        }
+    }
+    #[test]
+    fn expanded_clock_keeps_layout_bounded() {
+        for fmt in [
+            ClockFormat::Hm,
+            ClockFormat::Hms,
+            ClockFormat::YmdHm,
+            ClockFormat::DmyHm,
+        ] {
+            for width in [120, 360, 800, 1920] {
+                let (mut tiles, _) = place(width, 96, true, 4, 50, 0, fmt);
+                tiles.sort_by_key(|v| v.0);
+                assert!(tiles.iter().all(|v| v.0 >= 0 && v.1 <= width && v.1 > v.0));
+                assert!(tiles.windows(2).all(|p| p[0].1 <= p[1].0));
+                if width >= 360 {
+                    assert_eq!(
+                        tiles.iter().find(|v| v.2 == Item::Clock).map(|v| v.1 - v.0),
+                        Some(clock_width(fmt))
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn optional_files_never_dispatch_when_disabled() {
         let mut c = Context::default();
@@ -196,7 +256,7 @@ mod tests {
     fn tiles_stay_in_bounds_do_not_overlap() {
         for w in [0, 1, 24, 82, 180, 480, 2560] {
             for dpi in [48, 96, 144, 192, 768] {
-                let (mut s, _) = place(w, dpi, true, 6, 70, 999);
+                let (mut s, _) = place(w, dpi, true, 6, 70, 999, ClockFormat::Hm);
                 s.sort_by_key(|x| x.0);
                 assert!(s.iter().all(|(a, b, _)| *a >= 0 && b > a && *b <= w));
                 assert!(s.windows(2).all(|p| p[0].1 <= p[1].0));
@@ -205,11 +265,11 @@ mod tests {
     }
     #[test]
     fn pins_and_windows_paginate_without_starvation() {
-        let (_, pages) = place(610, 96, true, 17, 30, 0);
+        let (_, pages) = place(610, 96, true, 17, 30, 0, ClockFormat::Hm);
         let mut pins = vec![];
         let mut windows = vec![];
         for page in 0..pages {
-            for (_, _, item) in place(610, 96, true, 17, 30, page).0 {
+            for (_, _, item) in place(610, 96, true, 17, 30, page, ClockFormat::Hm).0 {
                 match item {
                     Item::Pin(i) => pins.push(i),
                     Item::Window(i) => windows.push(i),
@@ -260,9 +320,9 @@ mod tests {
     #[test]
     fn paging_shows_every_window() {
         let mut seen = vec![];
-        let (_, n) = place(700, 96, false, 0, 29, 0);
+        let (_, n) = place(700, 96, false, 0, 29, 0, ClockFormat::Hm);
         for p in 0..n {
-            for (_, _, i) in place(700, 96, false, 0, 29, p).0 {
+            for (_, _, i) in place(700, 96, false, 0, 29, p, ClockFormat::Hm).0 {
                 if let Item::Window(i) = i {
                     seen.push(i)
                 }

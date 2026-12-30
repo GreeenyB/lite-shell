@@ -1,5 +1,7 @@
 theme = "dark"
 edge = "top"
+# hm, hms, ymd-hm, or dmy-hm
+clock_format = "hm"
 # Hides secondary Explorer bars only if --replace-bar is explicitly used.
 hide_secondary = false
 [modules]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Read-only config check/print commands; explicit diagnostics for wrong keys and finite clock presets.
+- Bar: native title tooltip, edge-aware DPI updates and fail-closed replacement on display topology changes.
+- FM: keyboard routing, parent and copy-name actions, bounded per-process local favorites.
+- Preserve temporary replace and independent recovery; no new network, persistence or background scanner.
+- Cross-build and portable checks completed; real Windows stability/handle/RAM tests for this version still pending.
+
 ## 0.2.0
 
 - Bar: window icons, bounded ownership cache, top/bottom placement, pinned local GUI apps (optional configuration), explicit middle-button and context actions on window snapshots.

@@ -1,10 +1,22 @@
-lite-shell 0.2.0
-lite-shell 0.2.0
+lite-shell 0.3.0
+lite-shell 0.3.0
   --try                overlay; native taskbar stays visible (default)
   --replace-bar        temporarily hide Explorer taskbars; independent recovery guard
   --restore            ask the running session to restore Explorer
   --fm [LOCAL_PATH]    open the separate file browser
   --config <PATH>      strict local TOML; never enables replacement
+  --check-config <PATH>  validate local TOML, no GUI
+  --print-default-config write default TOML to stdout, no GUI
   --help | --version
 Exit using the bar's Exit button or Ctrl+C in its console.
+lite-shell: use a config path without '..'
+Config OK (syntax and schema; no GUI or application launch)
+Config OK (syntax and schema; no GUI or application launch)
+lite-shell: Invalid config: TOML parse error at line 1, column 1
+  |
+1 | position = 'bottom'
+  | ^^^^^^^^
+unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `pins`, `modules`
+
+Hint: use edge = "top" or "bottom" (not position). See --print-default-config for valid keys.
 lite-shell: Unknown option "--bogus"; try --help

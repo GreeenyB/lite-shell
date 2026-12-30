@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.2.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.3.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -25,6 +25,15 @@ fn entry(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
             println!("lite-shell {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Mode::PrintDefaultConfig => {
+            print!("{}", shell_core::DEFAULT_CONFIG_TOML);
+            return Ok(());
+        }
+        Mode::CheckConfig(path) => {
+            read_config(&path)?;
+            println!("Config OK (syntax and schema; no GUI or application launch)");
+            return Ok(());
+        }
         _ => {}
     }
     #[cfg(windows)]
@@ -34,7 +43,7 @@ fn entry(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
     #[cfg(not(windows))]
     {
         Err(
-            "Windows 10/11 required for GUI and recovery; Linux supports portable tests only"
+            "Windows 10/11 required for GUI and recovery; this host supports configuration checks and portable tests"
                 .into(),
         )
     }
@@ -126,6 +135,34 @@ fn read_config(path: &std::path::Path) -> std::result::Result<shell_core::Config
         .read_to_string(&mut s)?;
     Ok(shell_core::Config::parse(&s)?)
 }
+// Portable read-only parser CLI for host-side validation. Do not follow links or read
+// devices. The Windows variant above also checks Windows local-drive and path rules.
+#[cfg(not(windows))]
+fn read_config(path: &std::path::Path) -> std::result::Result<shell_core::Config, Box<dyn Error>> {
+    use std::{fs, io::Read, path::Component};
+    if path.as_os_str().is_empty() {
+        return Err("empty path".into());
+    }
+    let abs = std::path::absolute(path)?;
+    let mut head = std::path::PathBuf::new();
+    for part in abs.components() {
+        if matches!(part, Component::ParentDir) {
+            return Err("use a config path without '..'".into());
+        }
+        head.push(part);
+        if fs::symlink_metadata(&head)?.file_type().is_symlink() {
+            return Err("config through a symbolic link is not supported".into());
+        }
+    }
+    if !fs::symlink_metadata(&abs)?.is_file() {
+        return Err("config must be a regular file".into());
+    }
+    let f = fs::File::open(&abs)?;
+    let mut content = String::new();
+    f.take((shell_core::CONFIG_CAP + 1) as u64)
+        .read_to_string(&mut content)?;
+    Ok(shell_core::Config::parse(&content)?)
+}
 #[cfg(windows)]
 fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
     match c.mode {
@@ -182,6 +219,7 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     cfg.hide_secondary,
                     cfg.edge,
                     &cfg.pins,
+                    cfg.clock_format,
                 )?;
                 Ok(())
             }

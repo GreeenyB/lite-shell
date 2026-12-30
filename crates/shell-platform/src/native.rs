@@ -13,6 +13,7 @@
 //!   reservation before destroying its HWND. Session settings remain untouched.
 use crate::edges::{initial_bounds, negotiated_bounds, owner_matches};
 use crate::policy::{allows_class, handshake_tag, parse_handshake, valid_ready, MAX_TRAYS};
+use crate::topology::{canonical, Monitor, MAX_MONITORS};
 use std::{
     ffi::{c_void, OsString},
     io::{self, Read, Write},
@@ -26,12 +27,12 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Dwm::*,
+    Graphics::{Dwm::*, Gdi::*},
     Storage::FileSystem::{GetDriveTypeW, GetFileType},
     System::{
         Console::*, Pipes::PeekNamedPipe, SystemInformation::GetWindowsDirectoryW, Threading::*,
     },
-    UI::{Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -132,6 +133,57 @@ pub fn is_local_drive_letter(letter: u8) -> bool {
     let path = [letter.to_ascii_uppercase() as u16, 58, 92, 0];
     matches!(unsafe { GetDriveTypeW(path.as_ptr()) }, 2 | 3 | 5 | 6) // removable, fixed, optical, RAM
 }
+/// The physical layout at the time replacement is armed. Ignore rcWork (our
+/// own AppBar changes it) and DPI metrics. EnumDisplayMonitors is synchronous;
+/// the callback captures only monitor device, physical rectangle and primary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayTopology(Vec<Monitor>);
+impl DisplayTopology {
+    pub fn capture() -> io::Result<Self> {
+        unsafe extern "system" fn callback(h: HMONITOR, _: HDC, _: *mut RECT, ctx: LPARAM) -> BOOL {
+            let list = unsafe { &mut *(ctx as *mut Vec<Monitor>) };
+            if list.len() >= MAX_MONITORS {
+                return 0;
+            }
+            let mut info: MONITORINFOEXW = unsafe { zeroed() };
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(h, &mut info.monitorInfo) } == 0 {
+                return 0;
+            }
+            let end = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let r = info.monitorInfo.rcMonitor;
+            list.push(Monitor {
+                device: info.szDevice[..end].to_vec(),
+                rect: (r.left, r.top, r.right, r.bottom),
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+            1
+        }
+        let mut monitors = Vec::new();
+        if unsafe {
+            EnumDisplayMonitors(
+                null_mut(),
+                null(),
+                Some(callback),
+                &mut monitors as *mut Vec<Monitor> as LPARAM,
+            )
+        } == 0
+        {
+            return Err(problem("cannot capture current monitor topology"));
+        }
+        canonical(monitors)
+            .map(Self)
+            .ok_or_else(|| problem("ambiguous monitor topology"))
+    }
+    pub fn unchanged(&self) -> io::Result<bool> {
+        Ok(*self == Self::capture()?)
+    }
+}
+
 fn enumerate() -> Vec<isize> {
     unsafe extern "system" fn cb(hwnd: HWND, ctx: LPARAM) -> BOOL {
         // EnumWindows is synchronous; ctx is a live and exclusively borrowed Vec.
@@ -177,30 +229,40 @@ impl Tray {
     fn is_primary(&self) -> bool {
         classname(self.hw as HWND) == "Shell_TrayWnd"
     }
-    fn is_live(&self) -> bool {
+    /// Ok(false) means the original identity is gone or no longer an
+    /// Explorer tray. An error means a surviving candidate could not be
+    /// authenticated; emergency recovery must not silently count that as OK.
+    fn still_same(&self) -> io::Result<bool> {
         let h = self.hw as HWND;
-        if pid(h) != self.owner
-            || !matches!(
-                classname(h).as_str(),
-                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
-        {
-            return false;
+        if unsafe { IsWindow(h) } == 0 {
+            return Ok(false);
         }
-        let Ok(p) =
-            Kernel::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, self.owner) })
-        else {
-            return false;
-        };
-        let (Ok(actual), Ok(expected)) = (image(p.0), explorer_path()) else {
-            return false;
-        };
-        actual
+        let current_pid = pid(h);
+        if current_pid == 0 {
+            return Err(problem("could not identify surviving tray owner"));
+        }
+        if current_pid != self.owner {
+            return Ok(false);
+        }
+        let class = classname(h);
+        if class.is_empty() {
+            return Err(problem("could not identify surviving tray class"));
+        }
+        if !matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return Ok(false);
+        }
+        let p =
+            Kernel::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, self.owner) })?;
+        let (actual, expected) = (image(p.0)?, explorer_path()?);
+        Ok(actual
             .to_string_lossy()
-            .eq_ignore_ascii_case(&expected.to_string_lossy())
+            .eq_ignore_ascii_case(&expected.to_string_lossy()))
+    }
+    fn is_live(&self) -> bool {
+        matches!(self.still_same(), Ok(true))
     }
     fn show(&self, mode: i32) -> io::Result<()> {
-        if self.is_live() {
+        if self.still_same()? {
             win(unsafe { ShowWindowAsync(self.hw as HWND, mode) })
         } else {
             Ok(())
@@ -385,10 +447,11 @@ fn restore_windows(items: &[Tray]) -> io::Result<()> {
         }
     }
     let until = Instant::now() + Duration::from_millis(900);
-    while items
-        .iter()
-        .any(|t| t.is_live() && unsafe { IsWindowVisible(t.hw as HWND) == 0 })
-    {
+    while items.iter().any(|t| match t.still_same() {
+        Ok(true) => unsafe { IsWindowVisible(t.hw as HWND) == 0 },
+        Ok(false) => false,
+        Err(_) => true, // Cannot confirm exact restoration of this candidate.
+    }) {
         if Instant::now() >= until {
             return Err(problem(
                 "Explorer did not confirm visibility; use --restore after Explorer responds",
@@ -448,6 +511,12 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
     let mut hello = [0; 4];
     read_by(&mut input, &mut hello, deadline)?;
     let hide_secondary = parse_handshake(&hello).ok_or_else(|| problem("bad handshake"))?;
+    // Request per-monitor awareness as the bar does; snapshots are compared
+    // only in the same process so they never mix coordinate spaces.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let topology = DisplayTopology::capture()?;
     let items = trays(true, hide_secondary);
     if !valid_ready(hide_secondary, items.iter().map(Tray::is_primary)) {
         return Err(problem(
@@ -469,6 +538,9 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
         }
     {
         return Err(problem("watchdog cancelled before hide"));
+    }
+    if !topology.unchanged()? {
+        return Err(problem("display topology changed before hide"));
     }
     // Check all original targets while still in a non-mutating state.
     if items
@@ -510,22 +582,34 @@ pub fn run_watchdog(parent_pid: u32) -> io::Result<()> {
         }
         thread::sleep(Duration::from_millis(20));
     }
+    if !topology.unchanged()? {
+        return Err(problem("display topology changed during hide"));
+    }
     writer.write_all(b"A")?;
     writer.flush()?;
     let handles = [parent.0, stop.0];
+    let mut next_topology = Instant::now() + Duration::from_secs(1);
     loop {
         if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 250) } != WAIT_TIMEOUT
             || !matches!(pipe_bytes(input.as_raw_handle() as _), Ok(0))
         {
             break;
         }
-        // Never touch a newly recreated Explorer; shut down instead.
-        if undo
-            .list
-            .iter()
-            .any(|t| unsafe { IsWindow(t.hw as HWND) == 0 } || pid(t.hw as HWND) != t.owner)
-        {
+        // Never touch a newly recreated Explorer or chase newly visible
+        // trays by hiding them again. Windows may show the taskbar via a
+        // settings change while lite-shell is active; honor that too.
+        if undo.list.iter().any(|t| unsafe {
+            IsWindow(t.hw as HWND)==0 || IsWindowVisible(t.hw as HWND)!=0
+        } || pid(t.hw as HWND)!=t.owner) {
             break;
+        }
+        // Monitor layout changes are a fail-closed boundary even when all
+        // original HWNDs still exist. No global work-area or re-hide logic.
+        if Instant::now() >= next_topology {
+            if !matches!(topology.unchanged(), Ok(true)) {
+                break;
+            }
+            next_topology = Instant::now() + Duration::from_secs(1);
         }
     }
     drop(undo);
@@ -539,11 +623,13 @@ pub struct Replacement {
     child: Child,
     input: Option<ChildStdin>,
     backup: Vec<Tray>,
+    topology: DisplayTopology,
     go: bool,
     finished: bool,
 }
 impl Replacement {
     pub fn arm(hide_secondary: bool) -> io::Result<Self> {
+        let topology = DisplayTopology::capture()?;
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--watchdog")
             .arg(std::process::id().to_string())
@@ -564,6 +650,7 @@ impl Replacement {
             child,
             input: Some(input),
             backup: Vec::new(),
+            topology,
             go: false,
             finished: false,
         };
@@ -593,6 +680,9 @@ impl Replacement {
         if !valid_ready(hide_secondary, s.backup.iter().map(Tray::is_primary)) {
             return Err(problem("watchdog omitted primary taskbar"));
         }
+        if !s.topology.unchanged()? {
+            return Err(problem("display topology changed during watchdog setup"));
+        }
         s.go = true;
         s.input.as_mut().unwrap().write_all(b"H")?;
         let mut ack = [0];
@@ -600,10 +690,16 @@ impl Replacement {
         if ack != *b"A" {
             return Err(problem("watchdog failed to arm"));
         }
+        if !s.topology.unchanged()? {
+            return Err(problem(
+                "display topology changed while replacement was armed",
+            ));
+        }
         Ok(s)
     }
     pub fn healthy(&self) -> bool {
-        unsafe { WaitForSingleObject(self.child.as_raw_handle() as _, 0) == WAIT_TIMEOUT }
+        (unsafe { WaitForSingleObject(self.child.as_raw_handle() as _, 0) == WAIT_TIMEOUT })
+            && matches!(self.topology.unchanged(), Ok(true))
     }
     /// On normal shutdown, drop the appbar reservation first, then confirm
     /// restoration. On panic/early return Drop invokes the same bounded path.

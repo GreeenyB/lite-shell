@@ -1,51 +1,48 @@
-# Báo cáo build và kiểm tra • lite-shell 0.2.0
+# Báo cáo build và kiểm tra • lite-shell 0.3.0
 
-**Trạng thái:** đủ mã nguồn và hai EXE Windows x64, sẵn sàng **thử chế độ --try**. Linux test và Windows target cross-build đã chạy trên Dot cloud. Chưa chạy GUI v0.2.0 trên Windows, chưa xác nhận việc thay thanh/khôi phục thật hoặc RAM thực tế v0.2.0.
+**Trạng thái:** đủ source và hai EXE Windows x64, sẵn sàng **thử --try**. Linux tests và Windows target cross-build đã chạy trên Dot cloud. Chưa chạy GUI v0.3.0 trên Windows thật, chưa đo RAM/handle của bản này hay xác nhận khôi phục taskbar thật.
 
-## Toolchain và cấu hình build
+## Toolchain / tái lập
 
-- Debian 13 x86-64, toolchain user-space, không dùng root. Rust/Cargo 1.101.0; LLVM-MinGW 20261215 (MSVCRT, LLVM 23.1.8), GCC cross-runtime 14.2.0.
-- Rust toolchain và std hai target cài từ nguồn chính thức; checksum installer/LLVM và thư viện runtime Debian được đối chiếu.
-- Trước build dự án, chương trình Hello World chạy trên Linux thành công và tạo PE32+ x64 Windows: SHA-256 `7167fe1422b0a16aabf2b901528d3d5c256edcbfcab73eaf876e5fddeb2fdaec`. Không thực thi EXE Windows trên cloud.
-- Release: opt-level="s", LTO, codegen-units=1, strip=true, **panic="unwind"**.
-- Cargo.lock khóa phiên bản. Đặt `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=<prefix>/bin/x86_64-w64-mingw32-gcc` và `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=<GCC14-lib-dir> --remap-path-prefix=<workspace>=/build"` khi dùng bộ linker kết hợp như bản đóng gói. Tùy môi trường có thể dùng bộ GNU MinGW hoặc MSVC Windows phù hợp khác.
+- Debian 13 x86-64, toolchain user-space không root. Rust/Cargo 1.101.0, rustfmt và clippy; LLVM-MinGW 20261215 MSVCRT (LLVM 23.1.8) + GCC cross-runtime 14.2.0. Cài từ nguồn chính thức và kiểm checksum/chứng cứ chỉ mục Debian cho runtime.
+- Trước build, Hello World chạy Linux thành công và tạo Windows PE32+ x64. SHA-256 Hello EXE: `4129f23458195e3d48b1c40752daf4fe508e031afc13c274a58002ae2deb5dc4`. Không thực thi EXE Windows trên cloud.
+- Release **opt-level="s", LTO, codegen-units=1, strip=true, panic="unwind"**. Cargo.lock ghim dependency. Cấu hình GNU cross-link kết hợp: `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=<prefix>/bin/x86_64-w64-mingw32-gcc`, `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=<GCC14-lib-dir> --remap-path-prefix=<workspace>=/build"`. Không chứa toolchain trong ZIP. Build trên máy Windows theo README.
 
-## Kết quả trên source đã đóng băng
+## Kết quả trên source cuối
 
 | Kiểm tra | Kết quả |
 |---|---|
 | cargo fmt --all --check | PASS |
-| cargo test --locked --offline --workspace (Linux) | **45/45 PASS**, 0 failed: shell-core 22, shell-platform 7, shell-bar 7, shell-fm 8, shell-app 1 |
+| cargo test --locked --offline --workspace (Linux) | **65/65 PASS**, 0 failed: core 29, bar 9, platform 10, FM 11, app 1 + 5 CLI integration |
 | cargo clippy --locked --offline --workspace --all-targets -- -D warnings | PASS, không cảnh báo |
 | cargo clippy --locked --offline --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings | PASS, không cảnh báo |
-| cargo test --locked --offline --workspace --no-run --target x86_64-pc-windows-gnu | PASS, link test harness, không chạy Windows |
+| cargo test --locked --offline --workspace --no-run --target x86_64-pc-windows-gnu | PASS, cross-link test harness; không chạy Win32 |
 | cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app -p shell-fm | PASS, 2 EXE |
-| cargo check -p shell-app --no-default-features --target x86_64-pc-windows-gnu --locked --offline | PASS, cả không feature, thêm bar hoặc thêm fm riêng |
-| CLI portable | --version 0.2.0 / --help OK; --bogus lỗi |
-| Smoke GUI, khôi phục thật, handle leak, RAM v0.2.0 | **Chờ Windows thật**, xem README |
+| cargo check --locked --offline -p shell-app --target x86_64-pc-windows-gnu --no-default-features | PASS, cả không feature, thêm bar và thêm fm riêng |
+| CLI Linux thật | --version 0.3.0 / --help / --print-default-config OK; template in ra và file ví dụ được --check-config chấp nhận. Key position sai có gợi ý edge. File quá lớn, không UTF-8, đường dẫn symlink và mode xung đột bị từ chối; --bogus trả lỗi. |
+| GUI, đa màn hình, DPI đổi trực tiếp, crash restore, RAM và USER/GDI objects v0.3 | **Chờ Windows thật** |
 
-Test mới phủ kiểu Edge, giới hạn và cấu trúc pins, đường dẫn sai, kiểm tra PID cho thao tác native, hình học AppBar dưới/trên, phân trang và thứ tự cửa sổ ổn định, lịch sử điều hướng có giới hạn, sort theo metadata, định dạng size và UTC. Không phải mô phỏng đầy đủ hành vi Explorer.
+Các ca mới: clock format hữu hạn, TOML mặc định round-trip, no-GUI mode xung đột, pin host/device tên không hợp lệ, integration thật gọi binary Linux và kiểm file không đổi; bố trí đồng hồ, topology monitor order/primary đổi và cấu hình không xác minh được; FM định tuyến phím tắt theo focus, AltGr/native combo, hướng sort và pins giới hạn 12.
 
-## Hai binary đã build
+## Hai binary
 
-| File | Dung lượng file (không phải RAM) | SHA-256 |
+| File | Kích thước file (không phải RAM) | SHA-256 |
 |---|---:|---|
-| bin/lite-shell.exe | 624,128 B (609.5 KiB) | 03930b6bf956cee59cec43d5089dd74301e4afb9b1919b64e5c9c875a4e7cad3 |
-| bin/lite-fm.exe | 316,928 B (309.5 KiB) | 12a985f680665b69dfa9d69f328d2539002b50678365586005b8ee3e0c1e4121 |
+| bin/lite-shell.exe | 649,728 B (634.5 KiB) | cb276ec5afcd01d9c11aecae7176da149b3672b4a2aff33b709d0cbd359c55ce |
+| bin/lite-fm.exe | 322,048 B (314.5 KiB) | 8b8a8305a8869b441a3b440e21da342d11d258647bdf9d59ac080d81c339578c |
 
-PE32+ x64. lite-shell subsystem CUI để giữ CLI/Ctrl+C; lite-fm subsystem GUI. DllCharacteristics 0x8160 (dynamic base, high-entropy VA, NX). Kiểm import trực tiếp thấy thư viện hệ thống Windows, không thấy thư viện WinHTTP/WinINet/Winsock. Kiểm này không thể chứng minh hành vi của mọi ứng dụng bên ngoài được mở. EXE chưa ký Authenticode. Không có DLL phụ phát hành kèm.
+Cả hai PE32+ x64, DllCharacteristics 0x8160 (dynamic base, high entropy, NX). lite-shell CUI cho CLI/Ctrl+C; lite-fm GUI. Kiểm import trực tiếp chỉ thư viện hệ thống (thêm comctl32 cho native tooltip của bar); không thấy WinHTTP/WinINet/Winsock trong bảng import trực tiếp. Không có DLL phụ phát hành kèm. EXE chưa ký Authenticode; không nâng quyền. Kiểm import không bảo đảm hành vi của ứng dụng liên kết hoặc các chương trình do người dùng ghim.
 
-## Rà soát độc lập
+## Rà soát độc lập và sửa
 
-- **Icons:** chỉ lấy HICON mượn bằng API cửa sổ với timeout và fallback class; CopyIcon tạo bản sở hữu, chỉ DestroyIcon bản sở hữu. Cache tối đa 64 mục, frame giữ tham chiếu hợp lệ qua paint, không giải phóng brush/font stock. Không scan executable/COM để tạo icon. Cần đo USER/GDI objects thật để xác minh hành vi lâu dài.
-- **Thao tác cửa sổ:** xử lý snapshot HWND/PID đã paint, đối chiếu owner/eligibility trước thao tác; click giữa thu nhỏ, action strip click phải không modal; chỉ WM_CLOSE khi chọn Close, không cưỡng chế kết thúc ứng dụng. Không phải biên bảo mật trước tiến trình thù địch cùng user.
-- **Top/bottom và recovery:** chế độ --try chỉ đọc work area/vị trí native tray để đặt overlay. --replace-bar có guard trước khi AppBar; primary-only mặc định, tùy chọn phụ rõ ràng; không ghi SPI_SETWORKAREA vĩnh viễn. Chọn vị trí tôn trọng vùng Explorer cấp. Cần thử Windows auto-hide, multiple monitors, kill/crash, restart Explorer.
-- **Pins:** tối đa 8, args hữu hạn. Xác minh .exe đường dẫn drive-letter cục bộ và kiểm từng component không reparse; chặn device path, ADS và một số command/script hosts. Chạy trực tiếp một ứng dụng do người dùng tin cậy, không shell quoting tự chế, không nâng quyền. Không biến launcher thành sandbox chống EXE hoặc đối số độc hại.
-- **FM:** riêng process, drive picker local, lịch sử hạn 32 mỗi phía và chỉ commit khi đọc thư mục thành công, sort/filter reset selection, dùng OsString gốc; kiểm lại đường dẫn trước mở; clipboard chuyển ownership đúng. Không đọc đệ quy, không ghi/xóa tệp, không thêm persistence/network.
-- **Giới hạn:** không dùng Winlogon shell, task/service SYSTEM, Scheduled Task, registry persistence, Defender exclusions, PowerShell profile, cập nhật tự động, telemetry hoặc driver. App có thể bị ứng dụng ngoài hoặc Explorer lỗi ảnh hưởng; không bảo đảm khôi phục nếu cả app/guard bị kill cùng lúc. Date/RAM telemetry trên bar và thumbnail chưa đưa vào để không tăng chi phí chưa đo.
+- **Điều khiển CLI**: print/check xử lý và kết thúc trước GUI/native/guard. Cấm xung đột mode, giới hạn 16 KiB UTF-8, strict schema và path cục bộ trên Windows, kiểm reparse/thiết bị/ADS. Bổ sung 5 integration tests chạy thực tế binary trên Linux. Check không thử chạy hoặc thăm dò sự tồn tại EXE ghim; khi click vẫn xác minh path. Same-user TOCTOU không phải sandbox.
+- **Native tooltip**: dùng common controls, TTF_SUBCLASS chỉ trên cửa sổ bar thuộc app, không hook tiến trình ngoài. Giữ tối đa 64 tiêu đề Unicode NUL-terminated và boxed storage cố định trước AddTool; native HWND hủy trước giải phóng. Rà độc lập phát hiện rủi ro hiếm nếu native add/destroy trả lỗi; sửa lưu buffer trước call, không panic khi ghi lỗi, giữ ownership và tắt thử tạo lại khi cleanup lỗi. Không tạo tooltip HWND nếu không có tiêu đề bị cắt. Cần thử hover/đổi trang DPI và theo dõi USER/GDI objects thật.
+- **Guard / AppBar**: snapshot monitor device name, rcMonitor và primary (không lấy rcWork đã bị AppBar đổi), giới hạn số monitor; kiểm trước và trong arm, kiểm định kỳ theo cadence sẵn có (≤1 Hz topology checks trong helper). Nếu WM_DISPLAYCHANGE khi replace, topology thay đổi hoặc taskbar không còn như snapshot, dừng replacement; xóa AppBar rồi khôi phục những thanh cũ còn hợp lệ, không chase/ẩn thanh Explorer mới. Target mất hoặc thuộc owner khác được bỏ qua; target còn tồn tại nhưng không xác minh được báo lỗi thay vì xác nhận restore giả. Không ghi SPI_SETWORKAREA/registry. Đổi DPI không đổi topology thì bố cục/negotiation mới nếu guard còn khỏe. Cần Windows thật cho multi-monitor, auto-hide, display hotplug, hung Explorer, crash.
+- **FM**: Alt history theo đúng focus native, AltGr và popup combo giữ hành vi native; tránh repeat activation. Pin thư mục tối đa 12 chỉ trong bộ nhớ phiên, kiểm local path trước mở; xóa pin không xóa file. Copy name/path qua CF_UNICODETEXT và ownership clipboard; Parent/sort/history tôn trọng lựa chọn và revalidation. Chặn UNC, reparse, đường dẫn device, script và executable trong FM. File association là ngoài trust boundary.
+- **Giữ nhỏ và an toàn**: FM vẫn process riêng, không resident nếu không chạy. Không daemon, index, network/telemetry/updater hoặc thay Winlogon shell, registry persistence, Scheduled Task, SYSTEM, PowerShell profile, ngoại lệ Defender. Không có thêm dependency runtime ngoài DLL Windows. Tạm chưa thêm widget RAM live, nút quick launcher riêng (pins đã có) hoặc thumbnail để ưu tiên RAM và tránh tăng rủi ro chưa đo.
 
-## Mốc kiểm thử của người dùng
+## Mốc đo do người dùng cung cấp, không phải v0.3
 
-Mốc tham khảo **v0.1.0** do người dùng báo trên Windows 11 Home Single Language build 26300, RAM máy 16 GB: bar ở --try dark/light private working set khoảng 0,96–0,98 MB; private bytes 1,43–1,55 MB; FM private working set khoảng 1,30 MB, private bytes 1,89 MB. Người dùng báo close sạch, CLI và restore chạy. Đây không phải số đo của v0.2.0, không phải test thay thanh/crash. Cần chạy cùng quy trình `tools/measure-ram.ps1` để đánh giá bản mới.
+Trên Windows 11 Home Single Language build 26300, máy 16 GB RAM, **v0.2.0** người dùng báo: bar --try dark/top Private Working Set 0,98 MB, Private Bytes 1,54 MB, WS 9,07 MB, 107 handles, 4 threads, không thấy tăng trong 8 giây; light/bottom và một pin Notepad 0,96/1,41 MB; FM 1,32/1,90 MB, WS 12,92 MB, 144 handles, 4 threads. Người dùng báo WM_CLOSE sạch, không còn tiến trình, CLI restore/help/version exit 0 và bogus exit 1. Mốc ngắn này không chứng minh không có leak hoặc thay thanh/khôi phục crash; không suy ra RAM v0.3. Đo lại bằng tools/measure-ram.ps1 và theo dõi USER/GDI objects qua nhiều vòng.
 
-Thư mục verification/ chứa log kiểm tra của bản v0.2.0 (prefix workspace cục bộ đã được thay bằng placeholder). SHA256SUMS bao phủ mọi file trong gói trừ chính manifest. Hash ngoài ZIP được gửi riêng.
+verification/ chứa log thật (đường dẫn riêng đã thay bằng placeholder). SHA256SUMS bao phủ các file phát hành trừ chính manifest. Hash ZIP ngoài gửi riêng.
