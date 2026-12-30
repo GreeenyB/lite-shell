@@ -4,6 +4,10 @@ name = "shell-bar"
 version.workspace = true
 edition = "2021"
 
+[features]
+default = []
+status = ["windows-sys/Win32_System_Power"]
+
 [dependencies]
 shell-core = { path = "../shell-core" }
 

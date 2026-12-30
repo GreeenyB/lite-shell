@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # v4.2.2, exact reviewed upstream source tag.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rust 1.101.0
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy --no-self-update
+      - name: Formatting
+        run: cargo +1.101.0 fmt --all --check
+      - name: Tests
+        run: |
+          cargo +1.101.0 test --locked --workspace
+          cargo +1.101.0 test --locked --workspace --all-features
+          cargo +1.101.0 test --locked -p shell-fm --no-default-features --features fm
+      - name: Clippy
+        run: cargo +1.101.0 clippy --locked --workspace --all-targets --all-features -- -D warnings
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rust 1.101.0
+        run: rustup toolchain install 1.101.0 --profile minimal --no-self-update
+      - name: Native Windows check
+        run: |
+          cargo +1.101.0 check --locked --workspace --all-targets
+          cargo +1.101.0 check --locked --workspace --all-targets --all-features
+      - name: Link Windows tests without GUI execution
+        run: cargo +1.101.0 test --locked --workspace --all-features --no-run

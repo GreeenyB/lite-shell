@@ -1,0 +1,6 @@
+    Checking windows-sys v0.59.0
+    Checking shell-platform v0.5.0 (<project>/crates/shell-platform)
+    Checking shell-fm v0.5.0 (<project>/crates/shell-fm)
+    Checking shell-bar v0.5.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.5.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.21s

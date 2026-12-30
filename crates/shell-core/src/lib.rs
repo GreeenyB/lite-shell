@@ -67,12 +67,14 @@ pub enum Density {
     Tall,
 }
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.4.0 default configuration\n",
+    "# lite-shell 0.5.0 default configuration\n",
     "theme = \"dark\"\n",
     "edge = \"top\"\n",
     "clock_format = \"hm\"\n",
     "density = \"normal\"\n",
     "quick_launch = false\n",
+    "# Optional status feature; no system status calls while disabled.\n",
+    "status = false\n",
     "hide_secondary = false\n",
     "# Pins are empty by default; append [[pins]] tables to define trusted executables.\n",
     "[modules]\n",
@@ -98,6 +100,7 @@ pub struct Config {
     pub clock_format: ClockFormat,
     pub density: Density,
     pub quick_launch: bool,
+    pub status: bool,
     pub pins: Vec<PinnedApp>,
     pub modules: Modules,
 }
@@ -669,5 +672,18 @@ mod v04_tests {
             Config::parse(DEFAULT_CONFIG_TOML).unwrap(),
             Config::default()
         );
+    }
+}
+
+#[cfg(test)]
+mod v05_status_tests {
+    use super::*;
+    #[test]
+    fn status_is_explicitly_off() {
+        assert!(!Config::default().status);
+        assert!(!Config::parse("").unwrap().status);
+        assert!(!Config::parse(DEFAULT_CONFIG_TOML).unwrap().status);
+        assert!(Config::parse("status=true").unwrap().status);
+        assert!(Config::parse("status='auto'").is_err());
     }
 }

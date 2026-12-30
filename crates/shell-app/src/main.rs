@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.4.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.5.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -209,7 +209,18 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
             }
             #[cfg(feature = "bar")]
             {
-                let instance = shell_platform::Instance::acquire()?;
+                if cfg.status && !cfg!(feature = "status") {
+                    return Err("status=true requires a build with --features status; set status=false or rebuild".into());
+                }
+                let instance = match shell_platform::Instance::acquire() {
+                    Ok(instance) => instance,
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            shell_platform::notify_instance_busy();
+                        }
+                        return Err(e.into());
+                    }
+                };
                 let _ctrl = shell_platform::install_ctrl_handler()?;
                 shell_bar::run(
                     cfg.modules.fm && cfg!(feature = "fm"),
@@ -222,6 +233,7 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     cfg.clock_format,
                     cfg.density,
                     cfg.quick_launch,
+                    cfg.status,
                 )?;
                 Ok(())
             }

@@ -105,6 +105,22 @@ impl Instance {
             || unsafe { WaitForSingleObject(self.stop.0, 0) != WAIT_TIMEOUT }
     }
 }
+/// Explain a rejected duplicate start to desktop users (which may have no
+/// console). Call only before creating a bar, guard or reserving work area:
+/// this process owns no taskbar state, so its informational modal dialog
+/// cannot block cleanup of the already-running instance.
+pub fn notify_instance_busy() {
+    let title = wide("LiteShell is already running");
+    let message = wide("LiteShell is already running in this Windows session. Use Exit on its bar to close it. If you need to restore the Windows taskbar, run lite-shell --restore.");
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
 pub struct CtrlHandler(());
 unsafe extern "system" fn ctrl(kind: u32) -> BOOL {
     if kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT {

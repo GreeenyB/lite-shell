@@ -6,6 +6,8 @@ clock_format = "hm"
 density = "normal"
 # Click-only launcher for trusted configured pins and Files (when enabled).
 quick_launch = false
+# Requires the optional compile-time status feature; no probes while off.
+status = false
 # Hides secondary Explorer bars only if --replace-bar is explicitly used.
 hide_secondary = false
 [modules]

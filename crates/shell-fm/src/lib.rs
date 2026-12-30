@@ -216,6 +216,12 @@ pub mod model {
         unreachable!("u64 fits at EiB")
     }
     pub fn modified_text(t: Option<std::time::SystemTime>) -> String {
+        modified_format(t, false)
+    }
+    pub fn modified_text_seconds(t: Option<std::time::SystemTime>) -> String {
+        modified_format(t, true)
+    }
+    fn modified_format(t: Option<std::time::SystemTime>, seconds: bool) -> String {
         // UTC, deliberately independent of locale and daylight-saving transitions.
         let Some(n) = t
             .and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok())
@@ -237,11 +243,103 @@ pub mod model {
         let day = doy - (153 * mp + 2) / 5 + 1;
         let month = if mp < 10 { mp + 3 } else { mp - 9 };
         let year = y + i64::from(month <= 2);
-        format!(
+        let minute = format!(
             "{year:04}-{month:02}-{day:02} {:02}:{:02}",
             (n % 86400) / 3600,
             (n % 3600) / 60
-        )
+        );
+        if seconds {
+            format!("{minute}:{:02}Z", n % 60)
+        } else {
+            minute
+        }
+    }
+
+    /// Snapshot for one explicitly selected local entry. No recursive directory
+    /// sizing: folder size is never inferred from metadata.len().
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Attributes {
+        pub read_only: bool,
+        pub hidden: bool,
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct SelectedDetails {
+        pub kind: Kind,
+        pub bytes: Option<u64>,
+        pub modified: Option<std::time::SystemTime>,
+        pub attributes: Option<Attributes>,
+    }
+    pub fn selected_status(d: SelectedDetails) -> String {
+        let kind = match d.kind {
+            Kind::Dir => "Folder",
+            Kind::File => "File",
+            Kind::Blocked => "Unavailable",
+        };
+        let size = if d.kind == Kind::File {
+            d.bytes
+                .map(|n| format!("{n} B"))
+                .unwrap_or_else(|| "--".into())
+        } else {
+            "--".into()
+        };
+        let date = if d.kind == Kind::Blocked {
+            "--".into()
+        } else {
+            modified_text_seconds(d.modified)
+        };
+        let (ro, hidden) = if d.kind != Kind::Blocked {
+            d.attributes
+                .map(|a| {
+                    (
+                        if a.read_only { "Y" } else { "N" },
+                        if a.hidden { "Y" } else { "N" },
+                    )
+                })
+                .unwrap_or(("?", "?"))
+        } else {
+            ("?", "?")
+        };
+        format!("{kind} | {size} | {date} | R:{ro} H:{hidden}")
+    }
+
+    /// Only the known Explorer selection switch and one absolute, ordinary
+    /// local drive-letter path. The caller still validates actual drive type,
+    /// reparse points and file existence before spawning.
+    ///
+    /// Explorer has its own comma-delimited grammar, not the usual CRT argv
+    /// parser. Return one precisely constrained application-specific fragment
+    /// with the quote immediately after the fixed switch comma. Never feed
+    /// this to a command shell, arbitrary program, or general raw-argument API.
+    pub fn explorer_select_fragment(path: &OsStr) -> Result<OsString, String> {
+        let s = path
+            .to_str()
+            .ok_or_else(|| "Selection path is not valid Unicode.".to_owned())?;
+        let b = s.as_bytes();
+        if b.len() < 4
+            || s.encode_utf16().count() > 4096
+            || !b[0].is_ascii_alphabetic()
+            || b[1] != b':'
+            || !matches!(b[2], b'/' | b'\\')
+        {
+            return Err(
+                "Only a selected ordinary local file/folder (not a drive root) can be shown."
+                    .into(),
+            );
+        }
+        let rest = &s[3..];
+        if rest.contains([',', '%']) || rest.split(['\\', '/']).any(|part| !ordinary(part.as_ref()))
+        {
+            return Err("Explorer selection rejects commas, percent signs, reserved names, dot components, controls and ambiguous paths.".into());
+        }
+        // Normalize separators and preserve component spelling. The checks
+        // disallow embedded quotes, commas, percent signs, any control/bidi
+        // character, and final backslashes; the closing quote cannot be escaped.
+        let path = format!(
+            "{}:\\{}",
+            char::from(b[0].to_ascii_uppercase()),
+            rest.replace('/', "\\")
+        );
+        Ok(format!(r#"/select,"{path}""#).into())
     }
     pub fn bytes_in_view(entries: &[Entry], indices: &[usize]) -> u64 {
         indices
@@ -437,6 +535,7 @@ pub mod model {
         Tab,
         Enter,
         Backspace,
+        Escape,
         C,
         D,
         F,
@@ -462,6 +561,7 @@ pub mod model {
         GoAddress,
         CopyPath,
         CopyName,
+        ClearFilter,
         Refresh,
         ClickButton,
     }
@@ -497,6 +597,7 @@ pub mod model {
             };
         }
         match (focus, key) {
+            (_, Key::Escape) => Some(Shortcut::ClearFilter),
             (_, Key::Tab) => Some(Shortcut::Tab(m.shift)),
             (_, Key::F5) => Some(Shortcut::Refresh),
             (Focus::Address, Key::Enter) => Some(Shortcut::GoAddress),
@@ -905,6 +1006,126 @@ path = 'D:\'
                 Some(r"C:\Tài liệu".into())
             );
             assert_eq!(local_favorite_shape(r"C:\"), Some(r"C:\".into()));
+        }
+
+        #[test]
+        fn escape_filter_and_popup_ownership() {
+            let plain = Modifiers::default();
+            for focus in [
+                Focus::Root,
+                Focus::List,
+                Focus::Address,
+                Focus::Filter,
+                Focus::Combo,
+                Focus::Button,
+            ] {
+                assert_eq!(
+                    shortcut(focus, Key::Escape, plain),
+                    Some(Shortcut::ClearFilter)
+                );
+            }
+            assert_eq!(shortcut(Focus::ComboPopup, Key::Escape, plain), None);
+            assert_eq!(shortcut(Focus::Other, Key::Escape, plain), None);
+            assert_eq!(
+                shortcut(Focus::List, Key::Escape, Modifiers { alt: true, ..plain }),
+                None
+            );
+            assert_eq!(
+                shortcut(
+                    Focus::Address,
+                    Key::Escape,
+                    Modifiers {
+                        control: true,
+                        ..plain
+                    }
+                ),
+                None
+            );
+        }
+        #[test]
+        fn selected_exact_metadata_and_unknowns() {
+            use std::time::{Duration, UNIX_EPOCH};
+            let d = SelectedDetails {
+                kind: Kind::File,
+                bytes: Some(123456789),
+                modified: Some(UNIX_EPOCH + Duration::from_secs(3661)),
+                attributes: Some(Attributes {
+                    read_only: true,
+                    hidden: false,
+                }),
+            };
+            assert_eq!(
+                selected_status(d),
+                "File | 123456789 B | 1970-01-01 01:01:01Z | R:Y H:N"
+            );
+            assert_eq!(
+                selected_status(SelectedDetails {
+                    kind: Kind::Dir,
+                    ..d
+                }),
+                "Folder | -- | 1970-01-01 01:01:01Z | R:Y H:N"
+            );
+            assert_eq!(
+                selected_status(SelectedDetails {
+                    kind: Kind::Blocked,
+                    ..d
+                }),
+                "Unavailable | -- | -- | R:? H:?"
+            );
+            assert_eq!(
+                selected_status(SelectedDetails {
+                    kind: Kind::File,
+                    bytes: None,
+                    modified: None,
+                    attributes: None
+                }),
+                "File | -- | -- | R:? H:?"
+            );
+            assert!(selected_status(SelectedDetails {
+                bytes: Some(u64::MAX),
+                ..d
+            })
+            .contains("18446744073709551615 B"));
+        }
+        #[test]
+        fn explorer_selection_exact_fragment() {
+            // Explorer parses its own comma-delimited switch grammar; the
+            // helper emits exactly one narrowly scoped application argument.
+            let p = r"C:\Program Files\Tài liệu\test app.exe";
+            assert_eq!(
+                explorer_select_fragment(p.as_ref()).unwrap(),
+                OsString::from(r#"/select,"C:\Program Files\Tài liệu\test app.exe""#)
+            );
+            assert_eq!(
+                explorer_select_fragment("d:/A B/file.zip".as_ref()).unwrap(),
+                OsString::from(r#"/select,"D:\A B\file.zip""#)
+            );
+        }
+        #[test]
+        fn explorer_selection_rejects_ambiguity() {
+            for p in [
+                r"\\server\share\item",
+                r"\\?\C:\x",
+                r"C:foo",
+                r"C:\",
+                r"C:\folder\",
+                r"C:\a,b\file.exe",
+                r"C:\a\file,name.txt",
+                r"C:\%USERPROFILE%\file.exe",
+                r"C:\file%name.exe",
+                r"C:\a\file:stream",
+                r"C:\..\file",
+                r"C:\.\file",
+                r"C:\NUL",
+                r"C:\a\\b",
+                r#"C:\a"b"#,
+                "C:\\a\nb",
+                "C:\\a\u{202e}b",
+                "relative.exe",
+                "C:\\foo.",
+            ] {
+                assert!(explorer_select_fragment(p.as_ref()).is_err(), "{p:?}");
+            }
         }
     }
 }

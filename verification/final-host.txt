@@ -1,114 +1,123 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
-     Running unittests src/main.rs (target/debug/build/shell-app/71333678e5f3d883/out/lite_shell-71333678e5f3d883)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/main.rs (target/debug/build/shell-app/167baa302dd4a338/out/lite_shell-167baa302dd4a338)
 
 running 1 test
 test config_paths::no_devices_or_streams ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/config_cli.rs (target/debug/build/shell-app/e731f70542851c6e/out/config_cli-e731f70542851c6e)
+     Running tests/config_cli.rs (target/debug/build/shell-app/ea8ea99f2ab00df2/out/config_cli-ea8ea99f2ab00df2)
 
 running 6 tests
-test no_symlink_follow ... ok
-test print_roundtrip_and_read_only ... ok
-test reject_wrong_position_and_invalid_clock ... ok
 test no_conflicting_modes ... ok
+test reject_wrong_position_and_invalid_clock ... ok
+test no_symlink_follow ... ok
 test literal_wrong_key_gets_matching_cli_hint ... ok
 test rejects_unreadable_types_and_oversized_input ... ok
+test print_roundtrip_and_read_only ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-bar/51be21818cbff29c/out/shell_bar-51be21818cbff29c)
+     Running unittests src/lib.rs (target/debug/build/shell-bar/1ece86e2e13e06dc/out/shell_bar-1ece86e2e13e06dc)
 
-running 10 tests
+running 14 tests
+test status::tests::percent_calculation_cannot_overflow ... ok
+test status::tests::system_ram_and_power_are_explicit ... ok
+test status::tests::unknown_or_invalid_never_invents_measurements ... ok
 test tests::density_sizes_and_launcher_bounds ... ok
-test tests::paging_shows_every_window ... ok
-test tests::optional_files_never_dispatch_when_disabled ... ok
-test tests::pins_and_windows_paginate_without_starvation ... ok
 test tests::expanded_clock_keeps_layout_bounded ... ok
 test tests::formats_exact_local_fields ... ok
+test tests::optional_files_never_dispatch_when_disabled ... ok
+test tests::paging_shows_every_window ... ok
+test tests::pins_and_windows_paginate_without_starvation ... ok
 test tests::right_click_actions_not_truncated_into_misleading_buttons ... ok
 test tests::stable_order_preserves_same_identity_but_not_reused_handle ... ok
-test tests::visible_window_and_exit_commands_preserve_identity ... ok
 test tests::tiles_stay_in_bounds_do_not_overlap ... ok
+test tests::visible_window_and_exit_commands_preserve_identity ... ok
+test tests::status_layout_opt_in_and_bounded ... ok
 
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-core/020a4d8c474662f5/out/shell_core-020a4d8c474662f5)
+     Running unittests src/lib.rs (target/debug/build/shell-core/7fdbc4c000453e1c/out/shell_core-7fdbc4c000453e1c)
 
-running 33 tests
+running 34 tests
 test tests::backpressure ... ok
-test tests::bare_fm_leaves_switch ... ok
-test tests::bom ... ok
-test desktop_policy::secondary_trays_require_explicit_consent ... ok
 test tests::bounded_config ... ok
-test tests::config_default ... ok
+test tests::bare_fm_leaves_switch ... ok
+test desktop_policy::secondary_trays_require_explicit_consent ... ok
+test tests::bom ... ok
 test tests::conflicting_modes ... ok
-test tests::dupe_config ... ok
-test tests::explicit_modes ... ok
+test tests::config_default ... ok
 test tests::fifo ... ok
+test tests::dupe_config ... ok
 test tests::fm_arg ... ok
-test tests::missing_paths ... ok
 test tests::no_arguments_safe ... ok
-test tests::reserved_mode ... ok
+test tests::missing_paths ... ok
 test tests::rejects_typos ... ok
+test tests::reserved_mode ... ok
 test tests::theme_and_runtime_gate ... ok
 test tests::unknown_cli_rejected ... ok
 test v02_config_tests::bad_paths_are_rejected ... ok
 test v02_config_tests::defaults_unchanged ... ok
-test v02_config_tests::config_bad_pins ... ok
 test v02_config_tests::bounded_config_pins ... ok
-test v02_config_tests::structured_arguments_are_preserved ... ok
+test v02_config_tests::config_bad_pins ... ok
+test tests::explicit_modes ... ok
 test v03_tests::check_mode_preserves_path ... ok
+test v02_config_tests::structured_arguments_are_preserved ... ok
 test v03_tests::check_obvious_invalid_pins ... ok
-test v03_tests::no_gui_mode_mixes ... ok
 test v03_tests::clock_values ... ok
+test v03_tests::no_gui_mode_mixes ... ok
 test v03_tests::print_mode ... ok
-test v03_tests::printed_template_round_trips ... ok
 test v03_tests::wrong_position_explained ... ok
+test v03_tests::printed_template_round_trips ... ok
 test v04_tests::current_print_template_still_roundtrips ... ok
-test v04_tests::exact_key_hints ... ok
 test v04_tests::density_and_launcher_config ... ok
 test v04_tests::weird_quoted_key_gets_generic_hint ... ok
+test v04_tests::exact_key_hints ... ok
+test v05_status_tests::status_is_explicitly_off ... ok
 
-test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-fm/75e1944eee1c9baf/out/shell_fm-75e1944eee1c9baf)
+     Running unittests src/lib.rs (target/debug/build/shell-fm/2e432f96104248cc/out/shell_fm-2e432f96104248cc)
 
-running 15 tests
-test model::tests::direction_label_is_contextual ... ok
-test model::tests::dates_utc ... ok
-test model::tests::cli_favorites_explicit ... ok
+running 19 tests
 test model::tests::concise_sizes ... ok
+test model::tests::cli_favorites_explicit ... ok
+test model::tests::dates_utc ... ok
+test model::tests::direction_label_is_contextual ... ok
 test model::tests::docs_not_programs ... ok
+test model::tests::escape_filter_and_popup_ownership ... ok
+test model::tests::explorer_selection_exact_fragment ... ok
+test model::tests::explorer_selection_rejects_ambiguity ... ok
 test model::tests::history_back_forward_branch_cap ... ok
 test model::tests::neutralize_bidi ... ok
 test model::tests::pins_capacity_and_remove ... ok
 test model::tests::reject_device_names ... ok
 test model::tests::saved_session_mapping ... ok
 test model::tests::search_literal ... ok
+test model::tests::selected_exact_metadata_and_unknowns ... ok
 test model::tests::shortcuts_by_focus_and_modifiers ... ok
 test model::tests::size_and_time_sort_stable_groups ... ok
 test model::tests::strict_local_shape ... ok
 test model::tests::strict_saved_toml ... ok
 
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/9fcc44e1a5087b44/out/lite_fm-9fcc44e1a5087b44)
+     Running unittests src/main.rs (target/debug/build/shell-fm/499df0bd3d60db4b/out/lite_fm-499df0bd3d60db4b)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-platform/2eac108df0b6a38f/out/shell_platform-2eac108df0b6a38f)
+     Running unittests src/lib.rs (target/debug/build/shell-platform/c379801b2d65ce23/out/shell_platform-c379801b2d65ce23)
 
 running 10 tests
-test edges::tests::primary_edges_start_at_top_or_bottom ... ok
 test edges::tests::negotiated_edges_respect_other_reservations ... ok
+test edges::tests::primary_edges_start_at_top_or_bottom ... ok
+test edges::tests::reject_zero_or_changed_snapshot_pid ... ok
 test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
 test policy::tests::handshake_default_primary_only ... ok
 test policy::tests::malformed_protocol_denied ... ok
-test edges::tests::reject_zero_or_changed_snapshot_pid ... ok
 test policy::tests::secondary_explicit_opt_in ... ok
 test topology::tests::invalid_or_ambiguous_layout_is_not_safe_to_replace ... ok
 test topology::tests::monitor_callback_order_does_not_affect_identity ... ok

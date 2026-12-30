@@ -1,7 +1,9 @@
 //! Native GDI bar. Model updates occur only in the main pump. WndProc reads a
 //! frame snapshot and queues immutable, bounded click identities (never pointers).
 use super::{
-    layout::{bar_height, font_height, format_clock, menu, place, Item, LaunchSlot, Slots},
+    layout::{
+        bar_height, font_height, format_clock, menu, place_with_status, Item, LaunchSlot, Slots,
+    },
     stable_windows, BarModule,
 };
 use shell_core::{
@@ -73,6 +75,8 @@ struct Colors {
     pin: u32,
     danger: u32,
     active_marker: u32,
+    hover: u32,
+    pin_marker: u32,
 }
 fn colors(t: Theme) -> Colors {
     match t {
@@ -84,6 +88,8 @@ fn colors(t: Theme) -> Colors {
             pin: 0x3a3329,
             danger: 0x3937bf,
             active_marker: 0xf4f2ec,
+            hover: 0x534a40,
+            pin_marker: 0xbfdba8,
         },
         Theme::Contrast => Colors {
             bg: 0x000000,
@@ -93,6 +99,8 @@ fn colors(t: Theme) -> Colors {
             pin: 0x242424,
             danger: 0x424242,
             active_marker: 0xffffff,
+            hover: 0x595959,
+            pin_marker: 0xf0f0f0,
         },
         Theme::Light => Colors {
             bg: 0xf5f4ef,
@@ -102,6 +110,8 @@ fn colors(t: Theme) -> Colors {
             pin: 0xe6e2d7,
             danger: 0xc2c4f3,
             active_marker: 0x211d14,
+            hover: 0xd7e5ef,
+            pin_marker: 0x426548,
         },
     }
 }
@@ -444,6 +454,38 @@ fn notify_tip_refresh(h: HWND) {
 fn track_hover(h: HWND, l: LPARAM) {
     let x = (l as u16) as i16 as i32;
     let y = ((l as usize >> 16) as u16) as i16 as i32;
+    let previous = HOVER_POINT.replace(Some((x, y)));
+    let target_changed = PAINTED.with(|p| {
+        let p = p.borrow();
+        let at = |pt: Option<(i32, i32)>| {
+            pt.and_then(|(x, y)| {
+                if y < 0 {
+                    return None;
+                }
+                p.iter()
+                    .find(|v| x >= v.left && x < v.right)
+                    .map(|v| v.target)
+                    .filter(|v| *v != Target::None)
+            })
+        };
+        at(previous) != at(Some((x, y)))
+    });
+    if target_changed {
+        unsafe {
+            InvalidateRect(h, null(), 0);
+        }
+    }
+    if !TRACK_LEAVE.get() {
+        let mut e = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: h,
+            dwHoverTime: 0,
+        };
+        if unsafe { TrackMouseEvent(&mut e) } != 0 {
+            TRACK_LEAVE.set(true);
+        }
+    }
     let target = TIPS.with(|t| {
         t.borrow()
             .iter()
@@ -457,7 +499,7 @@ fn track_hover(h: HWND, l: LPARAM) {
             if old.is_some() {
                 let mut e = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_CANCEL | TME_HOVER | TME_LEAVE,
+                    dwFlags: TME_CANCEL | TME_HOVER,
                     hwndTrack: h,
                     dwHoverTime: 0,
                 };
@@ -467,7 +509,7 @@ fn track_hover(h: HWND, l: LPARAM) {
             if target.is_some() {
                 let mut e = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_HOVER | TME_LEAVE,
+                    dwFlags: TME_HOVER,
                     hwndTrack: h,
                     dwHoverTime: 450,
                 };
@@ -483,6 +525,8 @@ fn track_hover(h: HWND, l: LPARAM) {
 }
 thread_local! {
     static TIPS:RefCell<Vec<TipCandidate>>=const {RefCell::new(Vec::new())};
+    static HOVER_POINT:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
+    static TRACK_LEAVE:Cell<bool>=const {Cell::new(false)};
     static TIP_ACTIVE:Cell<Option<Identity>>=const {Cell::new(None)};
     static HOVER_TRACKED:Cell<Option<Identity>>=const {Cell::new(None)};
     static HOVER_READY:Cell<Option<Identity>>=const {Cell::new(None)};
@@ -538,7 +582,13 @@ unsafe fn paint(hwnd: HWND) {
                 right: t.hit.right,
                 bottom: f.height,
             };
-            let background = if t.active {
+            let hovered = t.hit.target != Target::None
+                && HOVER_POINT.get().is_some_and(|(x, y)| {
+                    x >= rect.left && x < rect.right && y >= 0 && y < f.height
+                });
+            let background = if hovered {
+                Some(f.palette.hover)
+            } else if t.active {
                 Some(f.palette.focus)
             } else {
                 match t.kind {
@@ -570,6 +620,19 @@ unsafe fn paint(hwnd: HWND) {
                 };
                 FillRect(dc, &border, brush);
             }
+            if matches!(t.kind, Item::Pin(_)) {
+                let w = scale(16, f.dpi).min(rect.right - rect.left).max(1);
+                let h = scale(2, f.dpi).max(1).min(f.height.max(1));
+                let left = rect.left + (rect.right - rect.left - w) / 2;
+                SetDCBrushColor(dc, f.palette.pin_marker);
+                let mark = RECT {
+                    left,
+                    top: rect.top,
+                    right: left + w,
+                    bottom: rect.top + h,
+                };
+                FillRect(dc, &mark, brush);
+            }
             if t.active {
                 let h = scale(3, f.dpi).max(1).min(f.height.max(1));
                 SetDCBrushColor(dc, f.palette.active_marker);
@@ -581,9 +644,15 @@ unsafe fn paint(hwnd: HWND) {
                 };
                 FillRect(dc, &marker, brush);
             }
+            let muted = match t.kind {
+                Item::Clock | Item::MenuTarget => true,
+                #[cfg(feature = "status")]
+                Item::Status => true,
+                _ => false,
+            };
             SetTextColor(
                 dc,
-                if matches!(t.kind, Item::Clock | Item::MenuTarget) {
+                if muted {
                     f.palette.muted
                 } else {
                     f.palette.text
@@ -729,6 +798,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             0
         }
         WM_MOUSELEAVE => {
+            TRACK_LEAVE.set(false);
+            if HOVER_POINT.replace(None).is_some() {
+                InvalidateRect(h, null(), 0);
+            }
             HOVER_TRACKED.set(None);
             HOVER_READY.set(None);
             notify_tip_refresh(h);
@@ -767,6 +840,8 @@ impl Drop for OwnedWindow {
         }
         FRAME.set(None);
         TIPS.set(Vec::new());
+        HOVER_POINT.set(None);
+        TRACK_LEAVE.set(false);
         TIP_ACTIVE.set(None);
         HOVER_TRACKED.set(None);
         HOVER_READY.set(None);
@@ -877,12 +952,41 @@ struct Selection {
     id: Identity,
     until: Instant,
 }
+#[cfg(feature = "status")]
+struct StatusState {
+    label: String,
+    next: Instant,
+}
+#[cfg(feature = "status")]
+impl StatusState {
+    fn new() -> Self {
+        Self {
+            label: super::status::read_label(),
+            next: Instant::now() + Duration::from_secs(15),
+        }
+    }
+    fn refresh(&mut self) -> bool {
+        if Instant::now() < self.next {
+            return false;
+        }
+        self.next = Instant::now() + Duration::from_secs(15);
+        let next = super::status::read_label();
+        if next == self.label {
+            false
+        } else {
+            self.label = next;
+            true
+        }
+    }
+}
 struct Ui<'a> {
     pins: &'a [PinnedApp],
     palette: Colors,
     clock_format: ClockFormat,
     density: Density,
     quick_launch: bool,
+    #[cfg(feature = "status")]
+    status: Option<Box<StatusState>>,
     launcher_open: bool,
     launcher_page: usize,
     launcher_pages: usize,
@@ -901,13 +1005,18 @@ impl<'a> Ui<'a> {
         clock_format: ClockFormat,
         density: Density,
         quick_launch: bool,
+        status_enabled: bool,
     ) -> Self {
+        #[cfg(not(feature = "status"))]
+        let _ = status_enabled;
         Self {
             pins,
             palette,
             clock_format,
             density,
             quick_launch,
+            #[cfg(feature = "status")]
+            status: status_enabled.then(|| Box::new(StatusState::new())),
             launcher_open: false,
             launcher_page: 0,
             launcher_pages: 1,
@@ -949,10 +1058,14 @@ impl<'a> Ui<'a> {
         if !self.launcher_open {
             self.launcher_until = None;
         }
+        #[cfg(feature = "status")]
+        let show_status = self.status.is_some();
+        #[cfg(not(feature = "status"))]
+        let show_status = false;
         let (slots, pages): (Slots, usize) = if let Some(s) = menu_slots {
             (s, self.pages)
         } else if self.launcher_open {
-            place(
+            place_with_status(
                 w,
                 d,
                 c.state.files_enabled,
@@ -962,9 +1075,10 @@ impl<'a> Ui<'a> {
                 self.clock_format,
                 self.density,
                 LaunchSlot::Back,
+                false,
             )
         } else {
-            place(
+            place_with_status(
                 w,
                 d,
                 c.state.files_enabled,
@@ -978,6 +1092,7 @@ impl<'a> Ui<'a> {
                 } else {
                     LaunchSlot::None
                 },
+                show_status,
             )
         };
         if self.launcher_open {
@@ -1029,6 +1144,14 @@ impl<'a> Ui<'a> {
                 }
                 Item::Next => (Target::More, ">".into()),
                 Item::Clock => (Target::None, c.state.clock.clone()),
+                #[cfg(feature = "status")]
+                Item::Status => (
+                    Target::None,
+                    self.status
+                        .as_ref()
+                        .map(|v| v.label.clone())
+                        .unwrap_or_default(),
+                ),
                 Item::Close => (Target::Exit, "Exit".into()),
                 Item::MenuTarget => (
                     Target::None,
@@ -1170,6 +1293,7 @@ pub fn run(
     clock_format: ClockFormat,
     density: Density,
     quick_launch: bool,
+    status_enabled: bool,
 ) -> io::Result<()> {
     let mut module = BarModule;
     let mut c = Context::default();
@@ -1220,7 +1344,14 @@ pub fn run(
         let font = Font;
         font.set(dpi(h), density);
         let hooks = WindowEvents::install(h as isize)?;
-        let mut ui = Ui::new(pins, colors(theme), clock_format, density, quick_launch);
+        let mut ui = Ui::new(
+            pins,
+            colors(theme),
+            clock_format,
+            density,
+            quick_launch,
+            status_enabled,
+        );
         let mut tips = Tips::default();
         refresh_windows(&mut c, &mut ui);
         floating(h, edge, density)?;
@@ -1300,7 +1431,16 @@ pub fn run(
                                 ui.launcher_open = false;
                                 ui.launcher_until = None;
                             }
-                            if expired || launcher_expired || ui.icons_pending || c.state.clock != t
+                            #[cfg(feature = "status")]
+                            let status_changed =
+                                ui.status.as_mut().is_some_and(|status| status.refresh());
+                            #[cfg(not(feature = "status"))]
+                            let status_changed = false;
+                            if expired
+                                || launcher_expired
+                                || ui.icons_pending
+                                || c.state.clock != t
+                                || status_changed
                             {
                                 c.state.clock = t;
                                 ui.frame(h, &c);
@@ -1363,6 +1503,7 @@ pub fn run(
                             };
                             let mut index = None;
                             let mut id_snapshot = None;
+                            let mut refresh_after_action = false;
                             match (button, target) {
                                 (Button::Left, Target::Exit) => index = Some(1),
                                 (Button::Left, Target::Files) => {
@@ -1411,6 +1552,7 @@ pub fn run(
                                     }
                                 }
                                 (Button::Middle, Target::Window(id)) => {
+                                    refresh_after_action = true;
                                     if let Err(e) = shell_platform::window_action(
                                         id.id,
                                         id.pid,
@@ -1444,6 +1586,7 @@ pub fn run(
                                         .is_some_and(|s| s.id == id && Instant::now() < s.until);
                                     if live && c.state.windows.iter().any(|w| matches_window(w, id))
                                     {
+                                        refresh_after_action = true;
                                         if let Err(e) =
                                             shell_platform::window_action(id.id, id.pid, action)
                                         {
@@ -1471,6 +1614,7 @@ pub fn run(
                                     }
                                     Action::ToggleWindow(i) => {
                                         if let Some(id) = id_snapshot.filter(|id| id.id == i) {
+                                            refresh_after_action = true;
                                             if let Err(e) = shell_platform::window_action(
                                                 id.id,
                                                 id.pid,
@@ -1485,6 +1629,9 @@ pub fn run(
                             }
                             if stop {
                                 break;
+                            }
+                            if refresh_after_action && SetTimer(h, REFRESH, 65, None) == 0 {
+                                return Err(io::Error::last_os_error());
                             }
                             ui.frame(h, &c);
                             continue;

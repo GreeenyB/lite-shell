@@ -1,0 +1,3 @@
+status-off PE does not import GetSystemPowerStatus or GlobalMemoryStatusEx
+           0  GetSystemPowerStatus
+           0  GlobalMemoryStatusEx

@@ -1,4 +1,4 @@
-# lite-shell 0.4.0 • Windows x64
+# lite-shell 0.5.0 • Windows x64
 
 Thanh tác vụ Win32/GDI và trình duyệt tệp cục bộ bằng Rust, không cài dịch vụ hay đổi Windows shell. Mục tiêu là ít tài nguyên; đây **không phải** tuyên bố tiết kiệm RAM so với Explorer. Explorer vẫn chạy. Chỉ dùng bản thử trong tài khoản người dùng thông thường; không cần Run as Administrator.
 
@@ -48,7 +48,20 @@ Chỉ chọn **một** chế độ mỗi lần. Đóng --try trước khi dùng 
 .\bin\lite-shell.exe --try --config .\my-settings.toml
 ~~~
 
-## Mới trong 0.4.0
+## Mới trong 0.5.0
+
+- Status tùy chọn, tắt theo mặc định. Đặt `status = true` ở cấp top-level TOML nếu muốn xem thông tin nguồn/battery và phần trăm RAM vật lý còn khả dụng của **toàn hệ thống**. Bản EXE phát hành được build kèm feature `status`; build thông thường không mặc định bật feature này. Khi tắt, không tạo bộ sampler và không gọi API power/memory. Khi bật, lấy mẫu ban đầu và khoảng mỗi 15 giây bằng health timer sẵn có (không thread/timer riêng), hiển thị trạng thái không xác định thay vì số bịa cho máy không có pin/API thất bại.
+- Bar có chỉ báo hover và active rõ, thao tác focus/minimize/close yêu cầu cập nhật danh sách khi cần. Nếu mở lite-shell lần thứ hai trong cùng phiên, tiến trình thứ hai báo đã chạy, không đụng vào AppBar/watchdog của tiến trình trước.
+- FM: Esc xóa lọc khi phù hợp với focus (không đóng app, không phá phím Esc của dropdown đang mở); trạng thái mục chọn có byte chính xác cho file, thời gian sửa, cờ read-only/hidden khi đọc được. Không tính dung lượng thư mục đệ quy. **Show in Explorer** chỉ chọn mục địa phương đã xác minh, bằng đường dẫn explorer.exe hệ thống và một đối số chọn mục theo cú pháp cố định `/select,"PATH"`; không dùng shell hay fallback mở/chạy file đã bị policy FM chặn. Cần thử hành vi highlight thật trên Windows. Tên có dấu phẩy/dấu phần trăm/dấu nháy, đường dẫn device, UNC, reparse hoặc không xác minh được sẽ bị từ chối.
+- CI tối giản trong `.github/workflows/ci.yml`: Linux fmt/test/clippy, job Windows thật check/test --no-run, chỉ quyền contents:read, không secret/artifact upload/release. Workflow nằm trong ZIP nhưng **chưa chạy trên GitHub**; chỉ kiểm local/cloud và review nội dung.
+
+Ví dụ bật status (đặt trước `[modules]`):
+~~~toml
+status = true
+~~~
+Tắt bằng `status = false`. Nếu dùng build không có feature status, chế độ bar sẽ báo lỗi cấu hình trước khi mở GUI; `--check-config` kiểm schema chứ không chạy native. Trạng thái `SYS RAM n% free` là phần trăm RAM vật lý khả dụng của hệ thống, không phải RAM của lite-shell. Khi thanh quá hẹp hoặc đang mở launcher, tile status có thể ẩn để giữ chỗ cho điều khiển; không ghi telemetry.
+
+## Tính năng giao diện từ 0.4
 
 - Sửa gợi ý khi TOML có khóa sai: `position` → `edge`; `clock` → `clock_format`; các khóa khác cho hướng dẫn chung. Không chấp nhận alias sai.
 - `density = "compact"`, `"normal"` (mặc định) hoặc `"tall"`: chiều cao bar 26/32/40 đơn vị logic trước khi scale DPI, giới hạn 256 px vật lý khi DPI cực cao. Chỉ báo cửa sổ active rõ hơn. `theme = "contrast"` thêm màu trung tính tương phản cao, còn dark/light trước đây vẫn dùng.
@@ -64,6 +77,7 @@ edge = "top"
 clock_format = "hm"
 density = "compact"
 quick_launch = true
+status = false
 hide_secondary = false
 
 [modules]
@@ -98,7 +112,7 @@ path = 'C:\Tools\Editor\editor.exe'
 args = []
 ~~~
 
-Dấu nháy đơn quanh path giúp dùng dấu gạch chéo ngược Windows trực tiếp. Chỉ sửa config của chính mình và giữ ở thư mục tin cậy. Pins dùng `Command::new(path).args(args)` trực tiếp, không shell expansion, không tạo lệnh chuỗi, không gọi nâng quyền. Args là từng đối số, không phải câu lệnh. Chặn một số chương trình host lệnh/script thường gặp; không bảo đảm mọi ứng dụng được ghim hoặc các đối số của nó đều an toàn. Tệp EXE phải được người dùng tin cậy; file association và hành vi ứng dụng là ngoài giới hạn của lite-shell. Mặc định **không có pin nào**. Chưa thêm widget RAM, danh mục app tìm kiếm toàn hệ thống hoặc thumbnail trong bar để tránh phát sinh polling/tài nguyên chưa đo.
+Dấu nháy đơn quanh path giúp dùng dấu gạch chéo ngược Windows trực tiếp. Chỉ sửa config của chính mình và giữ ở thư mục tin cậy. Pins dùng `Command::new(path).args(args)` trực tiếp, không shell expansion, không tạo lệnh chuỗi, không gọi nâng quyền. Args là từng đối số, không phải câu lệnh. Chặn một số chương trình host lệnh/script thường gặp; không bảo đảm mọi ứng dụng được ghim hoặc các đối số của nó đều an toàn. Tệp EXE phải được người dùng tin cậy; file association và hành vi ứng dụng là ngoài giới hạn của lite-shell. Mặc định **không có pin nào**. Chưa thêm widget RAM riêng của tiến trình, danh mục app tìm kiếm toàn hệ thống hoặc thumbnail trong bar để tránh phát sinh polling/tài nguyên chưa đo.
 
 ## Trình duyệt tệp
 
@@ -127,14 +141,14 @@ Dùng đường dẫn thật. Chỉ đọc file khi nêu cờ `--favorites`. Cá
 Build giao kèm dùng Rust 1.101.0; nếu tự build, cần Rust tương thích Cargo.lock và bộ linker x64 cho Windows (ví dụ MSVC Build Tools với Windows SDK để build bằng Rust MSVC). Không phải cài toolchain để chạy EXE sẵn. Mở PowerShell ở thư mục chứa Cargo.toml:
 
 ~~~powershell
-cargo test --workspace --locked
-cargo build --release --locked -p shell-app -p shell-fm
+cargo test --workspace --locked --all-features
+cargo build --release --locked -p shell-app -p shell-fm --features shell-app/status
 .\target\release\lite-shell.exe --try
 # Chỉ thanh, không tính năng khởi chạy FM; đừng phân phối EXE FM:
 cargo build --release --locked -p shell-app --no-default-features --features bar
 ~~~
 
-Linux: `cargo test --workspace --locked`. Để cross-build cần std Rust cho `x86_64-pc-windows-gnu` và trình liên kết GNU MinGW x64 tương thích trên PATH, rồi `cargo build --target x86_64-pc-windows-gnu --release --locked -p shell-app -p shell-fm`. Chi tiết phiên bản/lệnh build bản đính kèm: BUILD_REPORT.md. Không có installer, updater, autostart, thay đổi registry/bảo mật hoặc dịch vụ. Không có môi trường nền cho module chưa khởi chạy. Cờ biên dịch bỏ mã feature; với feature còn trong binary nhưng bị tắt lúc chạy, **không hứa 0 byte RAM**.
+Linux: `cargo test --workspace --locked --all-features`. Để cross-build cần std Rust cho `x86_64-pc-windows-gnu` và trình liên kết GNU MinGW x64 tương thích trên PATH, rồi `cargo build --target x86_64-pc-windows-gnu --release --locked -p shell-app -p shell-fm --features shell-app/status`. Chi tiết phiên bản/lệnh build bản đính kèm: BUILD_REPORT.md. Không có installer, updater, autostart, thay đổi registry/bảo mật hoặc dịch vụ. Không có môi trường nền cho module chưa khởi chạy. Cờ biên dịch bỏ mã feature; với feature còn trong binary nhưng bị tắt lúc chạy, **không hứa 0 byte RAM**.
 
 ## Checklist Windows thật (chưa chạy trên cloud)
 
@@ -145,8 +159,9 @@ Linux: `cargo test --workspace --locked`. Để cross-build cần std Rust cho `
 5. Với bar: set edge=bottom trong --try (native tray vẫn hiển thị); thử pin EXE GUI tin cậy với/không args, từ chối file sai; mở một ứng dụng không có icon, đóng rồi mở nhiều cửa sổ, thử icon cache. Click phải rồi Cancel; click giữa và Restore; thử Close trên ứng dụng thử không có dữ liệu chưa lưu. FM thử chọn ổ, Back/Forward sau khi đi nhánh mới, sort tăng/giảm và Unicode dài, lọc và F5.
 6. Kiểm tra CLI và đổi màn hình: `--print-default-config` rồi `--check-config` template; thử khóa sai position và giá trị clock không hợp lệ. Check-config không tạo cửa sổ. Rê chuột trên nút tên dài và đổi trang; thử tất cả preset clock, nhiều DPI. Trong VM, thử đổi độ phân giải/kết nối màn khi replacement để theo dõi đường khôi phục. Đừng kỳ vọng tự re-hide. FM thử Alt+Left/Right cả khi focus edit/list/combo, Copy name/path, Open parent và favorites; favorites mất khi đóng phiên.
 7. Kiểm tra v0.4: thử theme contrast, cả 3 density ở DPI 100/150/200%; quick_launch tắt/bật có và không pin/module Files. Click Launch rồi Back/Cancel, thử pin tin cậy. Hover nhiều title dài, đổi trang, di chuột khỏi thanh, xem tooltip không chiếm focus và không còn khi thoát. Thử Ctrl+F và file favorites hợp lệ/sai; chặn UNC/reparse và duplicate.
-8. Theo dõi USER objects và GDI objects trong Task Manager Details, cùng Private working set. Mở/đóng nhiều cửa sổ, lật trang, đổi focus để kiểm tra bộ nhớ/handle ổn định sau khi cache cập nhật, không tăng vô hạn.
-9. So sánh RAM và ghi lại build Windows, số màn/DPI, số cửa sổ, trạng thái FM, thời gian ổn định, cấu hình TOML. Đừng kết luận từ dung lượng EXE.
+8. Kiểm tra v0.5: bật/tắt status để xem nguồn/pin và RAM hệ thống khi có/không có pin, so với Windows; giữ idle ít nhất 60 giây. Thử duplicate launch, hover và focus/minimize/close. FM thử Esc với filter đang nhập và dropdown, file Unicode/kích thước chính xác, file read-only/hidden, folder không có size, Show in Explorer trên file hợp lệ và đường dẫn comma/reparse/UNC bị từ chối. Xác minh Explorer chỉ chọn mục chứ không chạy file.
+9. Theo dõi USER objects và GDI objects trong Task Manager Details, cùng Private working set. Mở/đóng nhiều cửa sổ, lật trang, đổi focus để kiểm tra bộ nhớ/handle ổn định sau khi cache cập nhật, không tăng vô hạn.
+10. So sánh RAM và ghi lại build Windows, số màn/DPI, số cửa sổ, trạng thái FM, thời gian ổn định, cấu hình TOML. Đừng kết luận từ dung lượng EXE.
 
 ### Đo RAM
 
@@ -168,4 +183,4 @@ CSV lưu `PrivateWorkingSetB` (RAM riêng đang resident), `PrivateBytesB` (comm
 
 Xem ARCHITECTURE.md để thêm module. Xem BUILD_REPORT.md để phân biệt phần đã test và phần cần test thật.
 
-V0.4 không thay Start/Search/notification area hoặc toàn bộ desktop. --try là overlay có thể che hàng pixel đầu của ứng dụng; --replace-bar mới xin giữ chỗ. Các nút trên thanh dùng chuột để tránh lấy focus khi đang gõ ở cửa sổ khác.
+V0.5 không thay Start/Search/notification area hoặc toàn bộ desktop. --try là overlay có thể che hàng pixel đầu của ứng dụng; --replace-bar mới xin giữ chỗ. Các nút trên thanh dùng chuột để tránh lấy focus khi đang gõ ở cửa sổ khác.

@@ -10,6 +10,8 @@ path = "src/main.rs"
 default = ["bar", "fm"]
 bar = ["dep:shell-bar"]
 fm = []
+# The shipped release enables this feature explicitly; ordinary builds do not.
+status = ["bar", "shell-bar/status"]
 [dependencies]
 shell-core.workspace = true
 [target.'cfg(windows)'.dependencies]

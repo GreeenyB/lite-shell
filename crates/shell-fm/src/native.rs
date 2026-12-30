@@ -15,10 +15,13 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_REPARSE_POINT},
+    Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    },
     System::{
         Com::*, DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*,
-        Threading::CreateMutexW,
+        SystemInformation::GetWindowsDirectoryW, Threading::CreateMutexW,
     },
     UI::{
         Controls::{GetComboBoxInfo, COMBOBOXINFO},
@@ -44,6 +47,7 @@ const GO: usize = 111;
 const SORT: usize = 112;
 const DIRECTION: usize = 113;
 const COPY_NAME: usize = 115;
+const SHOW_EXPLORER: usize = 121;
 const PINS: usize = 116;
 const PIN_HERE: usize = 117;
 const PIN_OPEN: usize = 118;
@@ -247,6 +251,49 @@ fn list_dir(path: &Path) -> io::Result<(Vec<Entry>, bool, usize)> {
     }
     Ok((result, capped, skipped))
 }
+
+/// Explicit system image only; never resolve explorer.exe via PATH or a user
+/// environment variable. No shell interpreter or general raw argument input.
+fn show_selection_in_explorer(path: &Path, expected: Kind) -> io::Result<()> {
+    let fragment = explorer_select_fragment(path.as_os_str()).map_err(|e| err(&e))?;
+    let md = contextual(guard_local(path), "Cannot show selected entry")?;
+    if !(expected == Kind::Dir && md.is_dir() || expected == Kind::File && md.is_file()) {
+        return Err(err(
+            "Selection changed or is unavailable; refresh the list.",
+        ));
+    }
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if n >= buf.len() {
+        return Err(err("System Windows directory path was too long."));
+    }
+    let windows = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    let exe = windows.join("explorer.exe");
+    if !contextual(guard_local(&exe), "Cannot validate system explorer.exe")?.is_file() {
+        return Err(err("System explorer.exe is unavailable."));
+    }
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // Exactly the fixed Explorer-specific /select,"path" grammar is required.
+    // The helper has validated the absolute path and all delimiters, and the
+    // original selected object was independently revalidated above. This is
+    // the sole constrained raw application argument, never a shell command.
+    contextual(
+        Command::new(&exe)
+            .raw_arg(fragment)
+            .current_dir(&windows)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn(),
+        "Cannot start system Explorer",
+    )?;
+    // Drop the independent child handle; never wait on the FM UI loop.
+    Ok(())
+}
 fn copy_text(owner: HWND, text: &OsStr) -> io::Result<()> {
     let src = wide(text);
     // A moveable allocation belongs to the clipboard ONLY once SetClipboardData succeeds.
@@ -376,6 +423,9 @@ struct Ui {
     open: HWND,
     copy: HWND,
     copy_name: HWND,
+    show_explorer: HWND,
+    detail_status: HWND,
+    selected_details: Option<(usize, SelectedDetails)>,
     pinbox: HWND,
     pinhere: HWND,
     pinopen: HWND,
@@ -424,7 +474,7 @@ impl Drop for Ui {
     }
 }
 impl Ui {
-    fn controls(&self) -> [HWND; 20] {
+    fn controls(&self) -> [HWND; 22] {
         [
             self.back,
             self.forward,
@@ -435,6 +485,8 @@ impl Ui {
             self.open,
             self.copy,
             self.copy_name,
+            self.show_explorer,
+            self.detail_status,
             self.pinbox,
             self.pinhere,
             self.pinopen,
@@ -493,7 +545,8 @@ impl Ui {
             let put = |h, x, y, w: i32, hh: i32| {
                 MoveWindow(h, x, y, w.max(1), hh.max(1), 1);
             };
-            let too_small = width < u(620) || height < u(250);
+            let wide_toolbar = width >= u(760);
+            let too_small = width < u(620) || height < u(if wide_toolbar { 270 } else { 304 });
             if too_small != self.small {
                 self.small = too_small;
                 for h in self.controls() {
@@ -517,9 +570,14 @@ impl Ui {
             put(self.open, u(8), u(42), u(58), u(27));
             put(self.copy, u(71), u(42), u(80), u(27));
             put(self.copy_name, u(156), u(42), u(86), u(27));
-            put(self.sortbox, u(247), u(42), u(111), u(145));
-            put(self.direction, u(363), u(42), u(79), u(27));
-            put(self.search, u(447), u(42), width - u(455), u(27));
+            put(self.show_explorer, u(247), u(42), u(125), u(27));
+            put(self.sortbox, u(377), u(42), u(106), u(145));
+            put(self.direction, u(488), u(42), u(79), u(27));
+            if wide_toolbar {
+                put(self.search, u(572), u(42), width - u(580), u(27));
+            } else {
+                put(self.search, u(8), u(110), width - u(16), u(27));
+            }
             put(self.pinlabel, u(12), u(78), u(94), u(25));
             put(self.pinbox, u(108), u(76), width - u(365), u(220));
             put(self.pinopen, width - u(252), u(76), u(80), u(27));
@@ -531,9 +589,23 @@ impl Ui {
                 (width - u(124)).max(u(255)) as usize,
                 0,
             );
-            put(self.heading, u(12), u(111), width - u(24), u(19));
-            put(self.list, u(8), u(130), width - u(16), height - u(164));
-            put(self.status, u(10), height - u(29), width - u(20), u(25));
+            let extra = if wide_toolbar { 0 } else { 34 };
+            put(self.heading, u(12), u(111 + extra), width - u(24), u(19));
+            put(
+                self.list,
+                u(8),
+                u(130 + extra),
+                width - u(16),
+                height - u(186 + extra),
+            );
+            put(self.status, u(10), height - u(51), width - u(20), u(23));
+            put(
+                self.detail_status,
+                u(10),
+                height - u(26),
+                width - u(20),
+                u(22),
+            );
             // Tab stops are in dialog units; leave room for a 16-char UTC date.
             let stops = [72i32, 180i32];
             SendMessageW(
@@ -695,21 +767,90 @@ impl Ui {
         self.message("Session pin removed. No files changed.");
         Ok(())
     }
+
+    fn selected_index(&self) -> Option<usize> {
+        let idx = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| self.visible.get(i))
+            .copied()
+            .filter(|i| *i < self.entries.len())
+    }
+    fn capture_selected_details(&mut self) {
+        self.selected_details = self.selected_index().map(|i| {
+            let e = &self.entries[i];
+            let unavailable = SelectedDetails {
+                kind: Kind::Blocked,
+                bytes: None,
+                modified: None,
+                attributes: None,
+            };
+            if e.kind == Kind::Blocked {
+                return (i, unavailable);
+            }
+            let selected = self.cwd.join(&e.name);
+            match guard_local(&selected) {
+                Ok(m)
+                    if e.kind == Kind::File && m.is_file() || e.kind == Kind::Dir && m.is_dir() =>
+                {
+                    let bits = m.file_attributes();
+                    let details = SelectedDetails {
+                        kind: e.kind,
+                        bytes: if e.kind == Kind::File {
+                            Some(m.len())
+                        } else {
+                            None
+                        },
+                        modified: m.modified().ok(),
+                        attributes: Some(Attributes {
+                            read_only: bits & FILE_ATTRIBUTE_READONLY != 0,
+                            hidden: bits & FILE_ATTRIBUTE_HIDDEN != 0,
+                        }),
+                    };
+                    (i, details)
+                }
+                _ => (i, unavailable),
+            }
+        });
+        self.status(self.list_error);
+    }
+    fn update_detail_status(&self) {
+        let selected = self.selected_index();
+        let text = match (selected, self.selected_details) {
+            (None, _) => {
+                "Select an entry for exact size · UTC modified time · R=read-only H=hidden".into()
+            }
+            (Some(i), Some((j, d))) if i == j => selected_status(d),
+            _ => "Selection metadata unavailable".into(),
+        };
+        unsafe {
+            SetWindowTextW(self.detail_status, w(&text).as_ptr());
+        }
+    }
+    fn clear_filter(&mut self) -> io::Result<()> {
+        let current = read_text(self.search, 256)?;
+        if current.is_empty() {
+            return Ok(());
+        }
+        if unsafe { SetWindowTextW(self.search, w("").as_ptr()) } == 0 {
+            return Err(err("Cannot clear the filter."));
+        }
+        // Keep keyboard focus where the user was. Address and history are not
+        // modified. Native combo popup handling exits the popup instead.
+        self.refresh();
+        Ok(())
+    }
+    fn reveal(&self) -> io::Result<()> {
+        let (path, kind) = contextual(self.selected(), "Cannot show in Explorer")?;
+        show_selection_in_explorer(&path, kind)?;
+        self.message("Explorer selection requested (no Open action).");
+        Ok(())
+    }
     fn status(&self, allocation_error: bool) {
         let n = self.visible.len();
         let bytes = size_text(bytes_in_view(&self.entries, &self.visible));
-        let selected = self
-            .selected()
-            .ok()
-            .map(|(p, _)| p.file_name().map(label).unwrap_or_default())
-            .unwrap_or_default();
-        let selected = if selected.is_empty() {
-            String::new()
-        } else {
-            format!(" | {}", selected.chars().take(32).collect::<String>())
-        };
         self.message(&format!(
-            "{n} / {} entries{}{}{} | files: {bytes}{}",
+            "{n} / {} entries{}{}{} | files: {bytes}",
             self.entries.len(),
             if self.capped {
                 " | first 4096 only"
@@ -725,14 +866,15 @@ impl Ui {
                 " | list control full"
             } else {
                 ""
-            },
-            selected
+            }
         ));
+        self.update_detail_status();
     }
     fn refresh(&mut self) {
         let q = read_text(self.search, 256).unwrap_or_default();
         let q = q.to_string_lossy();
         let filtered = matches(&self.entries, &q);
+        self.selected_details = None;
         self.visible.clear();
         let mut allocation_error = false;
         // Controls copy each string. Reset selection on changes: never let an
@@ -835,10 +977,8 @@ impl Ui {
         self.resort();
     }
     fn selected_entry(&self) -> io::Result<&Entry> {
-        let idx = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
-        let &item = usize::try_from(idx)
-            .ok()
-            .and_then(|i| self.visible.get(i))
+        let item = self
+            .selected_index()
             .ok_or_else(|| err("Select an entry first."))?;
         self.entries
             .get(item)
@@ -942,6 +1082,7 @@ impl Ui {
             self.open,
             self.copy,
             self.copy_name,
+            self.show_explorer,
             self.direction,
             self.pinopen,
             self.pinhere,
@@ -964,6 +1105,7 @@ impl Ui {
             self.open,
             self.copy,
             self.copy_name,
+            self.show_explorer,
             self.sortbox,
             self.direction,
             self.search,
@@ -1002,6 +1144,7 @@ impl Ui {
             VK_TAB => Key::Tab,
             VK_RETURN => Key::Enter,
             VK_BACK => Key::Backspace,
+            VK_ESCAPE => Key::Escape,
             0x43 => Key::C,
             0x44 => Key::D,
             0x46 => Key::F,
@@ -1063,6 +1206,7 @@ impl Ui {
             Shortcut::GoAddress => self.go_address(),
             Shortcut::CopyPath => self.copy(),
             Shortcut::CopyName => self.copy_name(),
+            Shortcut::ClearFilter => self.clear_filter(),
             Shortcut::Refresh => self
                 .reload_drives()
                 .and_then(|_| self.enter(self.cwd.clone())),
@@ -1099,6 +1243,7 @@ impl Ui {
             OPEN if h == self.open && n == 0 => self.activate(),
             COPY if h == self.copy && n == 0 => self.copy(),
             COPY_NAME if h == self.copy_name && n == 0 => self.copy_name(),
+            SHOW_EXPLORER if h == self.show_explorer && n == 0 => self.reveal(),
             PIN_HERE if h == self.pinhere && n == 0 => self.pin_here(),
             PIN_OPEN if h == self.pinopen && n == 0 => self.pin_open(),
             PIN_REMOVE if h == self.pinremove && n == 0 => self.pin_remove(),
@@ -1116,7 +1261,7 @@ impl Ui {
             }
             LIST if h == self.list && n == LBN_DBLCLK as usize => self.activate(),
             LIST if h == self.list && n == LBN_SELCHANGE as usize => {
-                self.status(self.list_error);
+                self.capture_selected_details();
                 Ok(())
             }
             _ => Ok(()),
@@ -1134,14 +1279,10 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
     let dupe = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let _mutex = Mutex(handle);
     if dupe {
+        // A named mutex identifies an existing session, not a trustworthy
+        // arbitrary HWND. Never focus a window found by a spoofable class.
         unsafe {
-            let old = FindWindowW(class.as_ptr(), null());
-            if !old.is_null() {
-                if IsIconic(old) != 0 {
-                    ShowWindow(old, SW_RESTORE);
-                }
-                SetForegroundWindow(old);
-            }
+            MessageBoxW(null_mut(),w("Lite Files is already running in this session. Use its existing window, or close it before starting a new session.").as_ptr(),w("Lite Files").as_ptr(),MB_OK|MB_ICONINFORMATION);
         }
         return Ok(());
     }
@@ -1269,6 +1410,17 @@ pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()>
             0,
             instance,
         )?,
+        show_explorer: child(
+            root,
+            "BUTTON",
+            "Show in Explorer",
+            SHOW_EXPLORER,
+            WS_TABSTOP,
+            0,
+            instance,
+        )?,
+        detail_status: child(root, "STATIC", "", 122, 0x80, 0, instance)?,
+        selected_details: None,
         pinbox: child(
             root,
             "COMBOBOX",

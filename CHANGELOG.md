@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Optional status compile feature + runtime config, off by default; native source/battery and whole-system memory sample using existing health tick.
+- Stronger hover/active indicators, coalesced refresh after window actions, visible duplicate-instance feedback before any replacement.
+- FM Esc filter clear, exact selected metadata and guarded explicit Show in Explorer; existing optional favorites kept.
+- Minimal read-only CI workflow, Linux and Windows jobs; not deployed or executed on GitHub in this delivery.
+- Preserve independent guard, no additional persistent shell changes or background modules. Native Windows runtime and RAM v0.5 still pending.
+
 ## 0.4.0
 
 - Key-specific config validation diagnostics, density presets, contrast theme, stronger active marker.

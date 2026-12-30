@@ -48,6 +48,8 @@ mod layout {
         Cancel,
         Next,
         Clock,
+        #[cfg(feature = "status")]
+        Status,
         Close,
     }
     pub type Slots = Vec<(i32, i32, Item)>;
@@ -99,6 +101,7 @@ mod layout {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // pure geometry inputs are deliberately explicit
     pub fn place(
         width: i32,
@@ -111,6 +114,25 @@ mod layout {
         density: Density,
         launcher: LaunchSlot,
     ) -> (Slots, usize) {
+        place_with_status(
+            width, dpi, files, pins, windows, page, clock, density, launcher, false,
+        )
+    }
+    #[allow(clippy::too_many_arguments)] // pure geometry inputs are deliberately explicit
+    pub fn place_with_status(
+        width: i32,
+        dpi: u32,
+        files: bool,
+        pins: usize,
+        windows: usize,
+        page: usize,
+        clock: ClockFormat,
+        density: Density,
+        launcher: LaunchSlot,
+        status: bool,
+    ) -> (Slots, usize) {
+        #[cfg(not(feature = "status"))]
+        let _ = status;
         let count = pins.saturating_add(windows);
         let scale = |n: i32| {
             (i64::from(density_width(n, density)) * i64::from(dpi.clamp(48, 768)) / 96) as i32
@@ -129,6 +151,16 @@ mod layout {
             if c > 0 {
                 s.push((r - c, r, Item::Clock));
                 r -= c;
+            }
+        }
+        // Optional display only. Leave enough width for navigation; a very
+        // narrow desktop and the modeless launch strip omit the status tile.
+        #[cfg(feature = "status")]
+        if status && launcher != LaunchSlot::Back {
+            let w = scale(260);
+            if r - l >= w.saturating_add(scale(200)) {
+                s.push((r - w, r, Item::Status));
+                r -= w;
             }
         }
         if launcher != LaunchSlot::None {
@@ -225,6 +257,8 @@ fn stable_windows(
 }
 #[cfg(windows)]
 mod native;
+#[cfg(all(feature = "status", any(windows, test)))]
+mod status;
 #[cfg(windows)]
 pub use native::run;
 
@@ -233,6 +267,38 @@ mod tests {
     use super::*;
     use layout::*;
     use shell_core::{ClockFormat, Density};
+    #[cfg(feature = "status")]
+    #[test]
+    fn status_layout_opt_in_and_bounded() {
+        for density in [Density::Compact, Density::Normal, Density::Tall] {
+            for width in [240, 480, 1920] {
+                for enabled in [false, true] {
+                    let (mut tiles, _) = place_with_status(
+                        width,
+                        96,
+                        true,
+                        4,
+                        70,
+                        0,
+                        ClockFormat::Hm,
+                        density,
+                        LaunchSlot::None,
+                        enabled,
+                    );
+                    tiles.sort_by_key(|v| v.0);
+                    assert!(tiles.iter().all(|v| v.0 >= 0 && v.1 <= width && v.1 > v.0));
+                    assert!(tiles.windows(2).all(|v| v[0].1 <= v[1].0));
+                    let found = tiles.iter().any(|v| v.2 == Item::Status);
+                    if !enabled || width == 240 {
+                        assert!(!found);
+                    }
+                    if enabled && width == 1920 {
+                        assert!(found);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn density_sizes_and_launcher_bounds() {
         assert_eq!(
