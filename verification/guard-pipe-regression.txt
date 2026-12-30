@@ -1,6 +1,6 @@
-   Compiling shell-platform v0.7.1 (<project>/crates/shell-platform)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
-     Running tests/guard_pipe.rs (target/debug/build/shell-platform/d79a4700c9f90c42/out/guard_pipe-d79a4700c9f90c42)
+$ cargo test --locked --offline -p shell-platform --features protocol-tests --test guard_pipe
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/guard_pipe.rs (target/debug/build/shell-platform/394cac83acb6e31e/out/guard_pipe-394cac83acb6e31e)
 
 running 7 tests
 test real_process_lost_active_requires_cleanup ... ok

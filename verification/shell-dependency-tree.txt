@@ -1,0 +1,36 @@
+shell-app v0.7.2 (<project>/crates/shell-app)
+├── shell-bar v0.7.2 (<project>/crates/shell-bar)
+│   ├── shell-core v0.7.2 (<project>/crates/shell-core)
+│   │   ├── serde v1.0.230
+│   │   │   ├── serde_core v1.0.230
+│   │   │   └── serde_derive v1.0.230 (proc-macro)
+│   │   │       ├── proc-macro2 v1.0.113
+│   │   │       │   └── unicode-ident v1.0.27
+│   │   │       ├── quote v1.0.47
+│   │   │       │   └── proc-macro2 v1.0.113 (*)
+│   │   │       └── syn v3.0.12
+│   │   │           ├── proc-macro2 v1.0.113 (*)
+│   │   │           ├── quote v1.0.47 (*)
+│   │   │           └── unicode-ident v1.0.27
+│   │   └── toml v0.8.23
+│   │       ├── serde v1.0.230 (*)
+│   │       ├── serde_spanned v0.6.9
+│   │       │   └── serde v1.0.230 (*)
+│   │       ├── toml_datetime v0.6.11
+│   │       │   └── serde v1.0.230 (*)
+│   │       └── toml_edit v0.22.27
+│   │           ├── indexmap v2.15.0
+│   │           │   ├── equivalent v1.0.3
+│   │           │   └── hashbrown v0.17.2
+│   │           ├── serde v1.0.230 (*)
+│   │           ├── serde_spanned v0.6.9 (*)
+│   │           ├── toml_datetime v0.6.11 (*)
+│   │           └── winnow v0.7.15
+│   ├── shell-platform v0.7.2 (<project>/crates/shell-platform)
+│   │   └── windows-sys v0.59.0
+│   │       └── windows-targets v0.52.6
+│   │           └── windows_x86_64_gnu v0.52.6
+│   └── windows-sys v0.59.0 (*)
+├── shell-core v0.7.2 (<project>/crates/shell-core) (*)
+└── shell-platform v0.7.2 (<project>/crates/shell-platform) (*)
+Shell app has no linked FM crate: PASS

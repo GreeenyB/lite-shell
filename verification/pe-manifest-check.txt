@@ -1,60 +1,55 @@
 PE release file types and sizes:
 bin/lite-fm.exe:    PE32+ executable for MS Windows 6.00 (GUI), x86-64, 7 sections
 bin/lite-shell.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 6 sections
- 627200 bin/lite-fm.exe
+ 664576 bin/lite-fm.exe
  738816 bin/lite-shell.exe
-1366016 total
-a5701567a3d47fa73fed27992759d60ba1828b53cbb5fdcbc15bd46b10c6fc7e  bin/lite-fm.exe
-919eeeaaaf0e69442fb630869173a7d54c8d3eaff297a8b6b617192629b50a5f  bin/lite-shell.exe
+1403392 total
+86ffcf14858882bc866eae143a0e6107ca00c2803cb477049225e2d975e57486  bin/lite-fm.exe
+383cc81481e7dee628c397edd4d015d604a0c1e57010f471814a2d7719d6679e  bin/lite-shell.exe
 ---- bin/lite-fm.exe ----
 DllCharacteristics	00008160
 	DLL Name: bcryptprimitives.dll
 	DLL Name: api-ms-win-core-synch-l1-2-0.dll
 	DLL Name: comctl32.dll
-	0008a4a0  <none>  0000  ImageList_Add
-	0008a4b8  <none>  0000  InitCommonControlsEx
-	0008a4c8  <none>  0000  SetWindowSubclass
+	00091e70  <none>  0000  ImageList_Add
+	00091e98  <none>  0000  SetWindowSubclass
 	DLL Name: dwmapi.dll
-	0008a4d8  <none>  0000  DwmExtendFrameIntoClientArea
-	0008a4e8  <none>  0000  DwmSetWindowAttribute
+	00091eb8  <none>  0000  DwmSetWindowAttribute
 	DLL Name: gdi32.dll
-	0008a4f8  <none>  0000  CreateDIBSection
+	00091ec8  <none>  0000  CreateDIBSection
 	DLL Name: kernel32.dll
-	0008a6a0  <none>  0000  GetStdHandle
-	0008a720  <none>  0000  ReadFileEx
-	0008a780  <none>  0000  WriteFileEx
+	00091f68  <none>  0000  CreateThread
+	00091f90  <none>  0000  FindFirstFileExW
+	00091f98  <none>  0000  FindNextFileW
+	00091ff8  <none>  0000  GetDriveTypeW
+	000920f0  <none>  0000  ReadFileEx
+	00092150  <none>  0000  WriteFileEx
 	DLL Name: ole32.dll
 	DLL Name: shell32.dll
 	DLL Name: user32.dll
-	0008a860  <none>  0000  GetDpiForWindow
-	0008a8f0  <none>  0000  LoadIconW
-	0008a8f8  <none>  0000  LoadImageW
-	0008a978  <none>  0000  SystemParametersInfoW
+	000922c8  <none>  0000  LoadIconW
+	00092358  <none>  0000  SystemParametersInfoW
 	DLL Name: uxtheme.dll
 	DLL Name: ntdll.dll
-	0008a9c0  <none>  0000  NtReadFile
-	0008a9c8  <none>  0000  NtWriteFile
-	0008a9d8  <none>  0000  RtlGetVersion
+	000923a0  <none>  0000  NtReadFile
+	000923a8  <none>  0000  NtWriteFile
 	DLL Name: msvcrt.dll
 ---- bin/lite-shell.exe ----
 DllCharacteristics	00008160
 	DLL Name: bcryptprimitives.dll
 	DLL Name: advapi32.dll
-	000a6730  <none>  0000  GetSecurityInfo
 	DLL Name: api-ms-win-core-synch-l1-2-0.dll
 	DLL Name: api-ms-win-shcore-scaling-l1-1-1.dll
-	000a6770  <none>  0000  GetScaleFactorForMonitor
 	DLL Name: comctl32.dll
-	000a6780  <none>  0000  InitCommonControlsEx
 	DLL Name: dwmapi.dll
-	000a6790  <none>  0000  DwmExtendFrameIntoClientArea
 	000a67a8  <none>  0000  DwmSetWindowAttribute
 	DLL Name: gdi32.dll
-	000a67b8  <none>  0000  BitBlt
 	000a67d0  <none>  0000  CreateDIBSection
 	DLL Name: kernel32.dll
 	000a68a8  <none>  0000  CreatePipe
-	000a69d8  <none>  0000  GetStdHandle
+	000a68b8  <none>  0000  CreateThread
+	000a68e0  <none>  0000  FindFirstFileExW
+	000a6948  <none>  0000  GetDriveTypeW
 	000a6a60  <none>  0000  PeekNamedPipe
 	000a6a98  <none>  0000  ReadFile
 	000a6aa0  <none>  0000  ReadFileEx
@@ -62,16 +57,12 @@ DllCharacteristics	00008160
 	000a6b30  <none>  0000  WriteFileEx
 	DLL Name: ole32.dll
 	DLL Name: shell32.dll
-	000a6b50  <none>  0000  ExtractIconExW
 	DLL Name: user32.dll
-	000a6c08  <none>  0000  GetDpiForWindow
 	000a6d30  <none>  0000  SystemParametersInfoW
 	DLL Name: ntdll.dll
 	000a6d80  <none>  0000  NtReadFile
 	000a6d88  <none>  0000  NtWriteFile
-	000a6d98  <none>  0000  RtlGetVersion
 	DLL Name: msvcrt.dll
-RT_MANIFEST type24 ID1 lang0x409: CommonControls6, LiteFiles0.7.1.0, asInvoker/uiAccess=false PASS
-RT_GROUP_ICON type14 ID101: all 7 original ICO sizes 16/24/32/48/64/128/256 embedded exactly PASS
-Original ICO SHA 55932b3f38e852da2afe0f5befe729ef87b84636c123e38a2c7018d017c81227
-Direct sync-pipe, SPI/DWM/DIB, resource icons/subclass imports present; no checked AppBar/layered/persistence/injection/network imports PASS
+RT_MANIFEST type24 ID1 lang0x409: CommonControls6, LiteFiles0.7.2.0, asInvoker/uiAccess=false PASS
+RT_GROUP_ICON type14 ID101: 7 original frame sizes embedded exactly PASS
+Expected native pipe/SPI/DWM/FM imports & resources; FM-only search marker; no checked registry-write/network/force-kill/injection/AppBar/layered imports PASS

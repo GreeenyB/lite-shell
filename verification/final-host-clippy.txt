@@ -1,17 +1,3 @@
 $ cargo clippy --locked --offline --workspace --all-features --all-targets -- -D warnings
-    Checking hashbrown v0.17.2
-    Checking equivalent v1.0.3
-    Checking winnow v0.7.15
-   Compiling shell-fm v0.7.1 (<project>/crates/shell-fm)
-    Checking shell-platform v0.7.1 (<project>/crates/shell-platform)
-    Checking serde_core v1.0.230
-    Checking indexmap v2.15.0
-    Checking serde v1.0.230
-    Checking serde_spanned v0.6.9
-    Checking toml_datetime v0.6.11
-    Checking toml_edit v0.22.27
-    Checking toml v0.8.23
-    Checking shell-core v0.7.1 (<project>/crates/shell-core)
-    Checking shell-bar v0.7.1 (<project>/crates/shell-bar)
-    Checking shell-app v0.7.1 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.11s
+    Checking shell-fm v0.7.2 (<project>/crates/shell-fm)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s

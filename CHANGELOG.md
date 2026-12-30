@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2
+
+- Explicit bounded cancellable Deep Search in the native FM: filename/directory search in a selected local folder tree, without full-text reading or index. Typing remains one-level filter.
+- Generation-safe relative-path results, cooperative cancellation on navigation/query edits/Escape/close, one worker only while a requested search is active or retiring. Progress, skip/error and truncation state.
+- Local/reparse/path checks before traversal and actions, bounded memory/entries/depth, portable filesystem/lifecycle integration tests.
+- Preserve v0.7.1 dock/watchdog/recovery and FM startup safety. Windows runtime and RAM remain pending verification.
+
 ## 0.7.1
 
 - Correct watchdog transport: no mixed kernel peek and buffered standard-input reads. Phase-aware bounded pipe protocol and subprocess regression tests. Preserve authenticated pre-mutation journal, exact work-area ownership and fail-closed restoration.

@@ -1,8 +1,8 @@
-# lite-shell 0.7.1 • Windows x64
+# lite-shell 0.7.2 • Windows x64
 
-Dock native Win32/DWM/GDI, trình quản lý file cục bộ bằng Rust. Dock nổi căn giữa phía dưới, icon cửa sổ và theme tối. v0.7.1 tập trung sửa timeout watchdog, điều hướng hiển thị đường dẫn FM và viền/tint dock trên DPI cao. Không WebView, không engine giao diện nặng, không dịch vụ nền.
+Dock native Win32/DWM/GDI, trình quản lý file cục bộ bằng Rust. Dock nổi căn giữa phía dưới, icon cửa sổ và theme tối. v0.7.2 thêm Deep Search theo tên tệp/thư mục trong FM, giữ nguyên bản vá watchdog, địa chỉ và dock của v0.7.1. Không WebView, không engine giao diện nặng, không dịch vụ nền.
 
-**Bản build thử nghiệm.** Đã build/cross-check trên Linux; chưa chạy giao diện v0.7.1 hoặc đo RAM của bản này trên Windows. Không cần quyền admin. Explorer vẫn chạy và luôn dùng chế độ --try trước khi thử thay thế thanh tác vụ tạm thời.
+**Bản build thử nghiệm.** Đã build/cross-check trên Linux; chưa chạy giao diện v0.7.2 hoặc đo RAM của bản này trên Windows. Không cần quyền admin. Explorer vẫn chạy và luôn dùng chế độ --try trước khi thử thay thế thanh tác vụ tạm thời.
 
 ## 1. Chạy từ ZIP
 
@@ -94,10 +94,18 @@ args = []
 
 Mặc định theme dark, glass yêu cầu bật; đường dẫn CLI được giữ Unicode và kiểm local/reparse. Đường dẫn hiển thị phải khớp nơi đã load; lỗi đọc hoặc đặt địa chỉ báo rõ. Khi mở qua bar hoặc CLI shell, nhận theme (contrast ánh xạ dark/opaque) và glass của shell. Native Win32 report ListView với hàng/cột rõ ràng, chọn toàn hàng, yêu cầu double-buffer và manifest Common Controls v6 nhúng trong EXE; toolbar/address/filter/status theo palette sáng/tối. ListView dùng nền trung tính cho hàng thường và highlight riêng hàng chọn, header vẽ màu tối/sáng tại parent trực tiếp, glyph folder/file nhỏ, 2 toolbar gọn và status 1 dòng. Một số phần native (ví dụ scrollbar, combo popup/dialog hệ thống) có thể vẫn lấy theme của OS; không gọi ordinal uxtheme undocumented. Không cam kết mọi widget Windows có dark chrome. Mica không được xác nhận trực tiếp trên Windows.
 
-- Chọn ổ local, Back/Forward/Parent, address, lọc Ctrl+F hoặc Ctrl+L, Esc xóa lọc (giữ hành vi dropdown), sort, Copy name/path, status file bytes/modified UTC/attributes R/H. F5 cập nhật. Không quét đệ quy, không tính size thư mục.
+- Chọn ổ local, Back/Forward/Parent, address, lọc Ctrl+F hoặc Ctrl+L, Esc xóa lọc (giữ hành vi dropdown), sort, Copy name/path, status file bytes/modified UTC/attributes R/H. F5 cập nhật. Lọc thường chỉ trong thư mục đang mở, không tính size thư mục. Deep Search chỉ chạy khi người dùng chủ động yêu cầu trên truy vấn không rỗng.
 - Chỉ mở định dạng văn bản/hình/media/PDF đã cho phép qua ứng dụng mặc định; không sửa/xóa/di chuyển file, không chạy EXE/shortcut/script. File association do hệ điều hành và người dùng quản lý.
 - Show in Explorer chỉ gửi yêu cầu **chọn** mục trong system explorer.exe, grammar cố định `/select,"PATH"` từ đường dẫn đã kiểm. Không fallback mở mục, dù EXE/ZIP; tên chứa comma, percent, quote/control hay path UNC/device/reparse bị từ chối. Kiểm thực tế Explorer highlight trên Windows trước khi tin chức năng đã chạy đúng.
 - FM chạy process riêng; không khởi chạy nền khi không dùng, đóng FM để giải phóng process. Mở FM lần hai có thông báo. Một số thư mục/ổ quá chậm có thể block FM trong lúc người dùng yêu cầu đọc, không block dock riêng.
+
+### Deep Search (tìm tên đệ quy)
+
+Gõ trong ô Filter vẫn lọc tức thời các mục ở thư mục hiện tại như trước. Nhấn **Enter khi ô Filter có focus** để yêu cầu tìm theo tên tệp/thư mục bên trong thư mục hiện tại và các thư mục con, không đọc nội dung file, không tạo index. Chỉ khi truy vấn không rỗng và thư mục/ổ gốc local hợp lệ; không tự quét cả ổ. Ví dụ vào C:\, gõ AppData rồi nhấn Enter để tìm tên AppData đệ quy trong giới hạn 16 cấp / 50.000 mục / 500 kết quả; có thể chưa tìm thấy nếu gặp giới hạn hoặc folder bị từ chối, khi đó thu hẹp về C:\Users.
+
+Kết quả hiển thị đường dẫn tương đối so với thư mục đang mở để phân biệt các tên trùng nhau. Chọn rồi dùng Open / Copy name / Copy path / Show in Explorer như thường; điều hướng thư mục, sửa filter, Esc hoặc đóng FM hủy lượt tìm. Sau khi hủy có thể phải chờ I/O local của lượt cũ trả về trước khi bắt đầu lượt mới. Không chặn UI để chờ worker, không tạo thêm các worker tìm kiếm tích tụ. Không có worker tìm kiếm khi FM idle hoặc chưa yêu cầu.
+
+Traversal giới hạn độ sâu, số mục thăm, số kết quả, bộ nhớ chuỗi path và ngăn xếp. Có trạng thái tiến độ, lỗi/skip, lý do truncation nếu đạt giới hạn. Không đi theo symlink/junction/reparse/UNC/device, revalidate đầy đủ trước khi mở kết quả. Không phải sandbox chống race của tiến trình cùng quyền. Chi tiết các mức giới hạn và tình huống kiểm thử trong crates/shell-fm/README.md và WINDOWS_QA.md. Runtime Windows và RAM vẫn cần đo.
 
 ### Favorites local tùy chọn
 
@@ -123,7 +131,7 @@ Giới hạn 16 KiB/12 mục saved, 12 pin phiên; không tự đọc file nếu
 .\bin\lite-shell.exe --restore
 ~~~
 
-Chỉ một mode. v0.7.1 chỉ thay taskbar của **màn chính**; `hide_secondary=true` bị từ chối trước khi thay đổi. Không thêm AppBar reservation vào vùng đã được Windows giảm. Parent và helper độc lập xác thực session/Explorer và snapshot chính xác physical work-area RECT + monitor/tray. Chỉ khi handshake, snapshot và recovery record hợp lệ, helper mới tạm ẩn native tray và dùng `SPI_SETWORKAREA` (không lưu user profile). Vùng mới lấy từ monitor và chỉ gỡ phần reservation cũ khớp chính xác về hình học với native tray cũ; giữ cạnh khác. Đối chiếu readback; geometry mơ hồ, thay đổi ngoài ownership hoặc topology/DPI/scale khác thì fail closed. Nếu appbar khác tạo vùng hoàn toàn trùng hình học, không thể luôn phân biệt được chỉ từ RECT. `--try` không ghi work area. Không thay Winlogon hoặc kết thúc Explorer.
+Chỉ một mode. v0.7.x chỉ thay taskbar của **màn chính**; `hide_secondary=true` bị từ chối trước khi thay đổi. Không thêm AppBar reservation vào vùng đã được Windows giảm. Parent và helper độc lập xác thực session/Explorer và snapshot chính xác physical work-area RECT + monitor/tray. Chỉ khi handshake, snapshot và recovery record hợp lệ, helper mới tạm ẩn native tray và dùng `SPI_SETWORKAREA` (không lưu user profile). Vùng mới lấy từ monitor và chỉ gỡ phần reservation cũ khớp chính xác về hình học với native tray cũ; giữ cạnh khác. Đối chiếu readback; geometry mơ hồ, thay đổi ngoài ownership hoặc topology/DPI/scale khác thì fail closed. Nếu appbar khác tạo vùng hoàn toàn trùng hình học, không thể luôn phân biệt được chỉ từ RECT. `--try` không ghi work area. Không thay Winlogon hoặc kết thúc Explorer.
 
 Exit hoặc Ctrl+C. Nếu treo, --restore ở terminal khác, giữ helper còn sống khi kết thúc riêng UI. Journal local recovery nhỏ chỉ dùng khi cần phục hồi; chỉ áp lại snapshot khi đồng nhất session/desktop/monitor/DPI/scale/Explorer và vùng hiện tại phù hợp ownership, không áp RECT cũ lên màn khác. Journal không startup, không registry, không daemon. Nếu cả hai tiến trình mất và không còn xác nhận đúng record/ownership, --restore không đoán RECT; dùng Task Manager → Restart Windows Explorer, nếu cần sign out/in. File recovery (tối đa 4 KiB, ACL bảo vệ tài khoản hiện tại + SYSTEM) nằm trong LocalAppData với tên LiteShell-workarea-v07-<session>-<logon>.journal; sau khôi phục xác nhận, file được xóa. Nếu snapshot cũ bị từ chối, đừng chỉnh tọa độ trong đó. Chỉ xóa đúng file recovery cũ sau khi đã xác nhận Explorer và work area trở lại bình thường, không còn tiến trình lite-shell/guard đang chạy. Không bảo đảm mọi crash/hung/OS failure hay race với ứng dụng khác đều được khôi phục tự động. Không cài Startup hoặc làm shell mặc định.
 
@@ -163,6 +171,6 @@ Linux cross-build target x86_64-pc-windows-gnu dùng linker MinGW và windres t�
 .\tools\measure-ram.ps1 -Phase after-exit
 ~~~
 
-Chạy mỗi lệnh ở pha thực tế tương ứng. Script ghi local CSV; PrivateWorkingSetB khác PrivateBytesB (commit), SystemAvailableB có page cache/ứng dụng khác tác động. Kể cả guard trong số đo replacement. Không có số RAM v0.7.1 đo thật trong bản bàn giao, mức mục tiêu nhỏ chỉ là mục tiêu. Checklist chi tiết: [WINDOWS_QA.md](WINDOWS_QA.md).
+Chạy mỗi lệnh ở pha thực tế tương ứng. Script ghi local CSV; PrivateWorkingSetB khác PrivateBytesB (commit), SystemAvailableB có page cache/ứng dụng khác tác động. Kể cả guard trong số đo replacement. Không có số RAM v0.7.2 đo thật trong bản bàn giao, mức mục tiêu nhỏ chỉ là mục tiêu. Checklist chi tiết: [WINDOWS_QA.md](WINDOWS_QA.md).
 
 **Giới hạn an toàn:** không Winlogon`Shell`, SYSTEM, Scheduled Task, registry persistence, PowerShell profile, Defender exclusion, updater, telemetry/network riêng hoặc injection. Không phải sandbox; file association, chương trình được ghim, tiến trình cùng user/OS ngoài trust boundary. Xem ARCHITECTURE.md và BUILD_REPORT.md.

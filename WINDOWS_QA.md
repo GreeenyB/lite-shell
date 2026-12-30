@@ -1,10 +1,10 @@
-# Kiểm thử v0.7.1 trên Windows thật
+# Kiểm thử v0.7.2 trên Windows thật
 
 Các bước dưới đây là checklist cần thực hiện, **chưa phải kết quả kiểm thử trên Windows**. Build x64 và test portable có trong BUILD_REPORT.md. Không cần admin. Dùng thư mục local đáng tin cậy; không đặt app thành shell đăng nhập hoặc Startup. Chuẩn bị sẵn terminal thứ hai với lệnh `lite-shell.exe --restore` trước khi thử thay thế.
 
 ## 0. Tái hiện hai lỗi người dùng đã báo
 
-Windows 11 build 26300, màn 2880×1800, scale 200%. Bắt đầu bằng `--try`. Đóng mọi lite-shell/FM instance lần trước. Đọc-only work area trước khi chạy replacement; chuẩn bị terminal thứ hai để --restore. Khi v0.7.1 bị từ chối, giữ nguyên console diagnostic (giai đoạn send request / await READY / validate READY journal / send GO / await ACTIVE / restore và exit code), không ép work area. Lỗi timeout trước GO ở v0.7.0 phù hợp với việc buffered stdin đã đọc trước request; regression tests Linux tái hiện giao dịch pipe tương đương, không phải Windows runtime. Nếu vẫn timeout ở v0.7.1, giai đoạn lỗi mới là bằng chứng cần gửi.
+Windows 11 build 26300, màn 2880×1800, scale 200%. Bắt đầu bằng `--try`. Đóng mọi lite-shell/FM instance lần trước. Đọc-only work area trước khi chạy replacement; chuẩn bị terminal thứ hai để --restore. Khi v0.7.2 bị từ chối, giữ nguyên console diagnostic (giai đoạn send request / await READY / validate READY journal / send GO / await ACTIVE / restore và exit code), không ép work area. Lỗi timeout trước GO ở v0.7.0 phù hợp với việc buffered stdin đã đọc trước request; regression tests Linux tái hiện giao dịch pipe tương đương, không phải Windows runtime. Nếu vẫn timeout ở v0.7.2, giai đoạn lỗi mới là bằng chứng cần gửi.
 
 Mở FM từ terminal bằng đường dẫn thật (thay ví dụ bằng folder đang tồn tại):
 
@@ -39,6 +39,18 @@ Mở hai lần: dark mặc định và `--theme light`; lần sau đóng instanc
 
 Chụp ảnh cả dock và FM lúc đang maximized sau bước 3 để thấy mép dưới.
 
+### Deep Search (v0.7.2)
+
+Tạo thư mục thử local riêng dưới Documents, có tên tiếng Việt, khoảng trắng, hai thư mục con chứa cùng tên file TXT và một thư mục tên khớp từ khóa. Không dùng thư mục hệ thống, ổ mạng hoặc dữ liệu lạ.
+
+1. Mở folder gốc trong FM. Gõ từ khóa vào Filter: chỉ mục ở tầng hiện tại được lọc, không hiện tệp chỉ có ở thư mục con; không hiện tiến độ deep.
+2. Giữ focus Filter, Enter: tìm tên đệ quy, status báo tiến độ sau đó số kết quả/skip/error/truncation; đường dẫn tương đối giúp phân biệt hai file cùng tên. Open file TXT vô hại, Copy name, Copy path, Show in Explorer phải đúng kết quả đã chọn; thử mở thư mục con từ list kết quả.
+3. Search thử thư mục nhiều cấp (chỉ dữ liệu thử). Khi đang tìm: gõ query khác, Esc, chọn drive/navigate, đóng FM. UI không chờ join và không hiển thị kết quả generation cũ. Enter query mới liên tục không sinh nhiều thread search; nếu I/O cũ chưa trả về, status báo đang dừng/chờ, yêu cầu Enter lại khi sẵn sàng.
+4. Filter trống không bắt đầu deep; root của ổ không bị tự quét. Nếu muốn tìm trên C:\, chỉ khi bạn gõ tên cụ thể (ví dụ AppData) rồi Enter mới chạy với cùng cap; kiểm được hủy, nếu chưa thấy trong giới hạn thì dùng folder hẹp hơn (C:\Users). Thử root reparse/junction, nhánh bị từ chối truy cập, query không có kết quả, Unicode/space. Không đi theo link, lỗi/skip/truncation được báo trung thực. Nếu cần tạo junction thử, chỉ dùng thư mục dữ liệu thử hoặc VM; không thay quyền thư mục hệ thống.
+5. Quan sát Task Manager threads/private working set của FM trước, trong, sau tìm, 10 lượt start/cancel, close lúc search đang chạy; không có process/search daemon hay index mới. I/O local chậm có thể khiến worker cũ hủy chậm nhưng UI phải vẫn phản hồi. Không suy ra RAM hoặc không leak từ một ảnh.
+
+Đây là checklist runtime chưa chạy trên Windows cloud. Khả năng quản lý input, kết quả và cap được test portable, không thay cho quan sát trực tiếp.
+
 ## 3. Work area thật — không suy ra từ ảnh
 
 Lệnh đọc-only (không thay đổi hệ thống):
@@ -61,7 +73,7 @@ Thực hiện lần lượt và lưu kết quả:
 
 Ưu tiên nguyên tắc không đụng vào vùng mới của màn khác hoặc ứng dụng khác hơn ép khôi phục sai. Báo lỗi nếu hai RECT khác nhau sau khi đã ổn định. Không suy diễn restore thành công chỉ từ ảnh hay exit code.
 
-## 4. Resource & RAM (chưa đo v0.7.1)
+## 4. Resource & RAM (chưa đo v0.7.2)
 
 - Task Manager Details: thêm Private working set, Commit size, Handles, Threads, USER objects, GDI objects.
 - Idle 60 giây; hover icon/menu 100 lần; mở/đóng 20 cửa sổ; phân trang; bật/tắt status qua restart; resize, đổi DPI và theme; mở/đóng FM 20 vòng. Quan sát giá trị quay về plateau, ghi rõ thời lượng/số thao tác. HICON thuộc USER objects.

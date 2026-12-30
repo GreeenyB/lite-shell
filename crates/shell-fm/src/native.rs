@@ -1,9 +1,13 @@
 //! The main window owns all its child controls. WndProc posts only scalar
 //! notifications; Rust state stays on the message-loop stack, not in HWND.
 use super::model::*;
+use super::search::{
+    self, SearchHit, SearchLimits, SearchProgress, SearchSummary, SearchTask, StopReason,
+};
 #[path = "visual.rs"]
 mod visual;
 use std::{
+    collections::VecDeque,
     env,
     ffi::OsStr,
     fs, io,
@@ -520,6 +524,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
                 0
             }
+            // Preserve native WM_CLOSE/DestroyWindow behavior, including
+            // nested menu loops. Ui::drop cancels/detaches the worker as soon
+            // as the main window teardown exits the pump.
             WM_DESTROY => {
                 PostQuitMessage(0);
                 0
@@ -726,6 +733,94 @@ fn menu_path(path: &Path) -> String {
     }
     shortened.replace('&', "&&")
 }
+
+const SEARCH_TIMER_ID: usize = 0x4D33;
+const SEARCH_TICK_MS: u32 = 100;
+const SEARCH_ROWS_PER_TICK: usize = 32;
+const SEARCH_UI_RESULT_CAP: usize = 500;
+struct DeepResult {
+    // The relative PathBuf is the only authority for actions. Entry.name is
+    // just the relative display/sort key, not parsed back from ListView.
+    relative: PathBuf,
+    entry: Entry,
+}
+impl DeepResult {
+    fn from_hit(hit: SearchHit) -> Option<Self> {
+        let rel = hit.relative_path;
+        if !safe_search_relative(rel.as_os_str())
+            || rel.is_absolute()
+            || !rel
+                .components()
+                .all(|c| matches!(c,Component::Normal(n) if ordinary(n)))
+            || hit.kind == Kind::Blocked
+        {
+            return None;
+        }
+        let entry = Entry::new(rel.as_os_str().to_owned(), hit.kind, hit.size, hit.modified);
+        Some(Self {
+            relative: rel,
+            entry,
+        })
+    }
+}
+struct DeepView {
+    generation: u64,
+    root: PathBuf,
+    results: Vec<DeepResult>,
+    pending: VecDeque<SearchHit>,
+    progress: SearchProgress,
+    completion: Option<String>,
+    finished: bool,
+    ui_skipped: u64,
+}
+fn search_validate(path: &Path) -> io::Result<()> {
+    guard_local(path).map(|_| ())
+}
+fn completion_text(summary: &SearchSummary) -> String {
+    match summary.reason {
+        StopReason::Complete if summary.progress.skipped > 0 || summary.progress.errors > 0 => {
+            "Finished with skips/errors".into()
+        }
+        StopReason::Complete => "Complete".into(),
+        StopReason::Cancelled => "Cancelled (partial)".into(),
+        StopReason::Limited => {
+            let f = &summary.limits_hit;
+            let mut limits = Vec::new();
+            for (hit, name) in [
+                (f.depth, "depth"),
+                (f.visited, "visit"),
+                (f.results, "result"),
+                (f.path_bytes, "path"),
+                (f.total_path_bytes, "path budget"),
+                (f.stack, "stack"),
+            ] {
+                if hit {
+                    limits.push(name);
+                }
+            }
+            if limits.is_empty() {
+                "Limited (partial)".into()
+            } else {
+                format!("Limited: {}", limits.join("/"))
+            }
+        }
+        StopReason::RootRejected | StopReason::IoError | StopReason::WorkerFailed => {
+            let prefix = match summary.reason {
+                StopReason::RootRejected => "Root rejected",
+                StopReason::IoError => "I/O stopped (partial)",
+                _ => "Worker failed (partial)",
+            };
+            if let Some(e) = summary.error.as_deref() {
+                format!(
+                    "{prefix}: {}",
+                    label(OsStr::new(e)).chars().take(60).collect::<String>()
+                )
+            } else {
+                prefix.into()
+            }
+        }
+    }
+}
 struct Ui {
     root: HWND,
     up: HWND,
@@ -763,9 +858,13 @@ struct Ui {
     small: bool,
     list_error: bool,
     address_sync_failed: bool,
+    deep: Option<DeepView>,
+    search_task: Option<SearchTask>,
+    search_generation: u64,
 }
 impl Drop for Ui {
     fn drop(&mut self) {
+        self.stop_deep(false);
         // LVS_SHAREIMAGELISTS makes ownership fully ours; detach before drop.
         if let Some(images) = self.images.as_ref() {
             unsafe {
@@ -1167,8 +1266,304 @@ impl Ui {
         }
     }
     fn reload(&mut self) -> io::Result<()> {
+        self.stop_deep(true);
         self.reload_drives()
             .and_then(|_| self.enter(self.cwd.clone()))
+    }
+
+    fn active_len(&self) -> usize {
+        self.deep
+            .as_ref()
+            .map_or(self.entries.len(), |d| d.results.len())
+    }
+    fn active_entry(&self, i: usize) -> Option<&Entry> {
+        if let Some(d) = self.deep.as_ref() {
+            d.results.get(i).map(|r| &r.entry)
+        } else {
+            self.entries.get(i)
+        }
+    }
+    fn active_path(&self, i: usize) -> io::Result<(PathBuf, Kind)> {
+        if let Some(d) = self.deep.as_ref() {
+            if !search_event_current(Some(d.generation), self.search_generation, d.generation)
+                || d.root != self.cwd
+            {
+                return Err(err("Search results no longer belong to this folder."));
+            }
+            let row = d
+                .results
+                .get(i)
+                .ok_or_else(|| err("Search result no longer available."))?;
+            let relative = &row.relative;
+            if !safe_search_relative(relative.as_os_str())
+                || relative.is_absolute()
+                || !relative
+                    .components()
+                    .all(|c| matches!(c,Component::Normal(n) if ordinary(n)))
+            {
+                return Err(err("Unsafe relative search result."));
+            }
+            let full = d.root.join(relative);
+            if full == d.root || !full.starts_with(&d.root) {
+                return Err(err("Search result is outside the local search root."));
+            }
+            Ok((full, row.entry.kind))
+        } else {
+            let e = self
+                .entries
+                .get(i)
+                .ok_or_else(|| err("Selection is no longer available."))?;
+            Ok((self.cwd.join(&e.name), e.kind))
+        }
+    }
+    fn display_cells(&self, i: usize) -> Option<([String; 3], i32)> {
+        self.active_entry(i)
+            .map(|e| (view_cells(e), entry_icon(e.kind)))
+    }
+    fn set_report_scope(&self, deep: bool) {
+        visual::set_deep_scope(deep);
+        let mut title = w(if deep { "Relative path" } else { "Name" });
+        let col = LVCOLUMNW {
+            mask: LVCF_TEXT,
+            pszText: title.as_mut_ptr(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        unsafe {
+            SendMessageW(self.list, LVM_SETCOLUMNW, 0, &col as *const _ as isize);
+            SetWindowTextW(
+                self.root,
+                w(if deep {
+                    "Lite Files - Deep Search (running)"
+                } else {
+                    "Lite Files"
+                })
+                .as_ptr(),
+            );
+        }
+    }
+    fn stop_deep(&mut self, restore: bool) {
+        // Engine's global permit remains held by the detached worker until
+        // it actually returns, including on cancellation/error. Releasing
+        // our handle never joins or permits a second live scanner.
+        if let Some(task) = self.search_task.take() {
+            task.cancel();
+            drop(task);
+        }
+        unsafe {
+            if IsWindow(self.root) != 0 {
+                KillTimer(self.root, SEARCH_TIMER_ID);
+            }
+        }
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if self.deep.take().is_some() {
+            self.selected_details = None;
+            self.visible.clear();
+            bump_list_epoch();
+            if restore {
+                self.set_report_scope(false);
+                self.refresh();
+            }
+        }
+    }
+    fn start_deep(&mut self) -> io::Result<()> {
+        if self.address_sync_failed {
+            return Err(err("Restore the current address before Deep Search."));
+        }
+        let query = read_text(self.search, 256)?.to_string_lossy().into_owned();
+        if query.trim().is_empty() {
+            return Err(err(
+                "Type a nonempty filter, then press Enter for Deep Search.",
+            ));
+        }
+        if directory_form(self.cwd.as_os_str()).ok() != Some(DirectoryForm::DriveAbsolute) {
+            return Err(err(
+                "Deep Search requires an absolute local drive-letter folder or root.",
+            ));
+        }
+        if self.search_task.as_ref().is_some_and(|t| !t.is_finished()) {
+            let already = self.deep.as_ref().is_some_and(|d| !d.finished);
+            return Err(err(if already {
+                "Deep Search is running; Esc or a filter change cancels it."
+            } else {
+                "Previous search is still stopping (I/O in flight). Try Enter again after it finishes."
+            }));
+        }
+        self.stop_deep(true);
+        let generation = self.search_generation.wrapping_add(1);
+        let root = self.cwd.clone();
+        // All filesystem traversal/revalidation happens in the worker. The
+        // callback is the same guarded local-path policy used for actions.
+        let task=search::start(generation,root.clone(),query,SearchLimits::default(),search_validate)
+            .map_err(|e|if e.kind()==io::ErrorKind::WouldBlock{
+                err("Previous Deep Search is still stopping (I/O in flight). Press Enter again after it finishes.")
+            }else{e})?;
+        self.search_generation = generation;
+        if unsafe { SetTimer(self.root, SEARCH_TIMER_ID, SEARCH_TICK_MS, None) } == 0 {
+            task.cancel();
+            drop(task);
+            return Err(err("Cannot start Deep Search polling timer."));
+        }
+        self.search_task = Some(task);
+        self.deep = Some(DeepView {
+            generation,
+            root,
+            results: Vec::new(),
+            pending: VecDeque::new(),
+            progress: SearchProgress {
+                visited: 0,
+                matches: 0,
+                skipped: 0,
+                errors: 0,
+            },
+            completion: None,
+            finished: false,
+            ui_skipped: 0,
+        });
+        self.set_report_scope(true);
+        self.refresh();
+        Ok(())
+    }
+    fn append_deep_batch(&mut self, hits: Vec<SearchHit>) {
+        let mut indices = Vec::new();
+        if let Some(d) = self.deep.as_mut() {
+            for hit in hits {
+                if d.results.len() >= SEARCH_UI_RESULT_CAP {
+                    d.ui_skipped = d.ui_skipped.saturating_add(1);
+                    continue;
+                }
+                if let Some(row) = DeepResult::from_hit(hit) {
+                    indices.push(d.results.len());
+                    d.results.push(row);
+                } else {
+                    d.ui_skipped = d.ui_skipped.saturating_add(1);
+                }
+            }
+        }
+        if self.address_sync_failed || self.list_error {
+            return;
+        }
+        if indices.is_empty() {
+            return;
+        }
+        unsafe {
+            SendMessageW(self.list, WM_SETREDRAW, 0, 0);
+            if SendMessageW(self.list, LVM_GETITEMCOUNT, 0, 0) != self.visible.len() as isize {
+                self.list_error = true;
+            }
+        }
+        if !self.list_error {
+            for i in indices {
+                let Some((cells, icon)) = self.display_cells(i) else {
+                    self.list_error = true;
+                    break;
+                };
+                // Append-only during traversal: existing indices keep identity.
+                if !append_report_row(self.list, self.visible.len(), cells, icon) {
+                    self.list_error = true;
+                    break;
+                }
+                self.visible.push(i);
+            }
+        }
+        unsafe {
+            if SendMessageW(self.list, LVM_GETITEMCOUNT, 0, 0) != self.visible.len() as isize {
+                self.list_error = true;
+            }
+            if self.list_error {
+                self.visible.clear();
+                self.selected_details = None;
+                bump_list_epoch();
+                SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
+            }
+            SendMessageW(self.list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(self.list, null(), 0);
+        }
+    }
+    fn poll_deep(&mut self) {
+        let Some(task) = self.search_task.as_ref() else {
+            unsafe {
+                KillTimer(self.root, SEARCH_TIMER_ID);
+            }
+            return;
+        };
+        let task_generation = task.generation();
+        if !search_event_current(
+            self.deep
+                .as_ref()
+                .and_then(|d| (!d.finished).then_some(d.generation)),
+            self.search_generation,
+            task_generation,
+        ) {
+            unsafe {
+                KillTimer(self.root, SEARCH_TIMER_ID);
+            }
+            return;
+        }
+        let finished_worker = task.is_finished();
+        let polled = task.poll();
+        if finished_worker && polled.is_none() {
+            if let Some(d) = self.deep.as_mut() {
+                if d.completion.is_none() {
+                    d.completion = Some("Worker ended without report (partial)".into());
+                }
+            }
+        }
+        if let Some(report) = polled {
+            if !search_event_current(
+                self.deep.as_ref().map(|d| d.generation),
+                task_generation,
+                report.generation,
+            ) {
+                return;
+            }
+            if let Some(d) = self.deep.as_mut() {
+                d.progress = report.progress;
+                for hit in report.hits {
+                    if d.pending.len() + d.results.len() < SEARCH_UI_RESULT_CAP {
+                        d.pending.push_back(hit);
+                    } else {
+                        d.ui_skipped = d.ui_skipped.saturating_add(1);
+                    }
+                }
+                if let Some(summary) = report.done {
+                    d.completion = Some(completion_text(&summary));
+                    d.progress = summary.progress;
+                } else if finished_worker && d.completion.is_none() {
+                    d.completion = Some("Worker ended without report (partial)".into());
+                }
+            }
+        }
+        let batch = if let Some(d) = self.deep.as_mut() {
+            let count = d.pending.len().min(SEARCH_ROWS_PER_TICK);
+            d.pending.drain(..count).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        self.append_deep_batch(batch);
+        let finalize = self
+            .deep
+            .as_ref()
+            .is_some_and(|d| d.completion.is_some() && d.pending.is_empty() && !d.finished);
+        if finalize {
+            if let Some(d) = self.deep.as_mut() {
+                d.finished = true;
+                let reason = d.completion.as_deref().unwrap_or("Stopped (partial)");
+                unsafe {
+                    SetWindowTextW(
+                        self.root,
+                        w(&format!("Lite Files - Deep: {reason}")).as_ptr(),
+                    );
+                }
+            }
+            unsafe {
+                KillTimer(self.root, SEARCH_TIMER_ID);
+            }
+            drop(self.search_task.take());
+            // Sort once after walking; no timer, handle or incremental UI work at idle.
+            self.resort();
+        } else {
+            self.status(self.list_error);
+        }
     }
     fn selected_row(&self) -> Option<usize> {
         let idx = unsafe {
@@ -1190,40 +1585,41 @@ impl Ui {
         self.selected_row()
             .and_then(|i| self.visible.get(i))
             .copied()
-            .filter(|i| *i < self.entries.len())
+            .filter(|i| *i < self.active_len())
     }
     fn capture_selected_details(&mut self) {
         self.selected_details = self.selected_index().map(|i| {
-            let e = &self.entries[i];
             let unavailable = SelectedDetails {
                 kind: Kind::Blocked,
                 bytes: None,
                 modified: None,
                 attributes: None,
             };
-            if e.kind == Kind::Blocked {
+            let Ok((selected, kind)) = self.active_path(i) else {
+                return (i, unavailable);
+            };
+            if kind == Kind::Blocked {
                 return (i, unavailable);
             }
-            let selected = self.cwd.join(&e.name);
             match guard_local(&selected) {
-                Ok(m)
-                    if e.kind == Kind::File && m.is_file() || e.kind == Kind::Dir && m.is_dir() =>
-                {
+                Ok(m) if kind == Kind::File && m.is_file() || kind == Kind::Dir && m.is_dir() => {
                     let bits = m.file_attributes();
-                    let details = SelectedDetails {
-                        kind: e.kind,
-                        bytes: if e.kind == Kind::File {
-                            Some(m.len())
-                        } else {
-                            None
+                    (
+                        i,
+                        SelectedDetails {
+                            kind,
+                            bytes: if kind == Kind::File {
+                                Some(m.len())
+                            } else {
+                                None
+                            },
+                            modified: m.modified().ok(),
+                            attributes: Some(Attributes {
+                                read_only: bits & FILE_ATTRIBUTE_READONLY != 0,
+                                hidden: bits & FILE_ATTRIBUTE_HIDDEN != 0,
+                            }),
                         },
-                        modified: m.modified().ok(),
-                        attributes: Some(Attributes {
-                            read_only: bits & FILE_ATTRIBUTE_READONLY != 0,
-                            hidden: bits & FILE_ATTRIBUTE_HIDDEN != 0,
-                        }),
-                    };
-                    (i, details)
+                    )
                 }
                 _ => (i, unavailable),
             }
@@ -1231,6 +1627,7 @@ impl Ui {
         self.status(self.list_error);
     }
     fn clear_filter(&mut self) -> io::Result<()> {
+        self.stop_deep(true);
         let current = read_text(self.search, 256)?;
         if current.is_empty() {
             return Ok(());
@@ -1263,6 +1660,29 @@ impl Ui {
                 return;
             }
         }
+        if let Some(d) = self.deep.as_ref() {
+            let reason = if d.finished {
+                d.completion.as_deref().unwrap_or("Stopped (partial)")
+            } else if d.completion.is_some() {
+                "Finishing"
+            } else {
+                "Searching"
+            };
+            let shown = self.visible.len();
+            let skipped = d.progress.skipped.saturating_add(d.ui_skipped);
+            self.message(&format!(
+                "Deep: {reason} · {shown}/{} found · {} scanned · {skipped} skip · {} err{}",
+                d.progress.matches,
+                d.progress.visited,
+                d.progress.errors,
+                if allocation_error {
+                    " · list unavailable"
+                } else {
+                    ""
+                }
+            ));
+            return;
+        }
         let n = self.visible.len();
         let bytes = size_text(bytes_in_view(&self.entries, &self.visible));
         self.message(&format!(
@@ -1280,6 +1700,8 @@ impl Ui {
             },
             if allocation_error {
                 " · list unavailable"
+            } else if read_text(self.search, 256).is_ok_and(|q| !q.is_empty()) {
+                " · Enter: Deep Search"
             } else {
                 ""
             }
@@ -1292,8 +1714,12 @@ impl Ui {
             self.status(true);
             return;
         }
-        let q = read_text(self.search, 256).unwrap_or_default();
-        let filtered = matches(&self.entries, &q.to_string_lossy());
+        let filtered = if let Some(d) = self.deep.as_ref() {
+            (0..d.results.len()).collect::<Vec<_>>()
+        } else {
+            let q = read_text(self.search, 256).unwrap_or_default();
+            matches(&self.entries, &q.to_string_lossy())
+        };
         bump_list_epoch();
         self.selected_details = None;
         self.visible.clear();
@@ -1308,12 +1734,11 @@ impl Ui {
         if !allocation_error {
             for i in filtered {
                 let row = self.visible.len();
-                if !append_report_row(
-                    self.list,
-                    row,
-                    view_cells(&self.entries[i]),
-                    entry_icon(self.entries[i].kind),
-                ) {
+                let Some((cells, icon)) = self.display_cells(i) else {
+                    allocation_error = true;
+                    break;
+                };
+                if !append_report_row(self.list, row, cells, icon) {
                     allocation_error = true;
                     break;
                 }
@@ -1386,6 +1811,7 @@ impl Ui {
         Ok(())
     }
     fn update_dir(&mut self, next: PathBuf, travel: Option<Travel>) -> io::Result<()> {
+        self.stop_deep(true);
         // Until read succeeds, neither current folder nor history is changed.
         let (mut entries, capped, skipped) = contextual(
             list_dir(&next),
@@ -1412,6 +1838,7 @@ impl Ui {
         self.update_dir(next, None)
     }
     fn travel(&mut self, d: Travel) -> io::Result<()> {
+        self.stop_deep(true);
         if let Some(p) = self.history.peek(d) {
             self.update_dir(p.to_owned(), Some(d))?;
         }
@@ -1421,6 +1848,7 @@ impl Ui {
         if !ui_ready() {
             return Ok(());
         }
+        self.stop_deep(true);
         let raw = contextual(read_text(self.path, MAX_PATH_CHARS), "Cannot read address")?;
         match go_address_intent(ui_ready(), &raw) {
             GoAddress::IgnoreBeforeReady => return Ok(()),
@@ -1454,6 +1882,7 @@ impl Ui {
         Ok(())
     }
     fn select_drive(&mut self) -> io::Result<()> {
+        self.stop_deep(true);
         let i = unsafe { SendMessageW(self.drive, CB_GETCURSEL, 0, 0) };
         if let Some(d) = usize::try_from(i).ok().and_then(|i| self.drives.get(i)) {
             if let Err(e) = self.enter(d.clone()) {
@@ -1464,7 +1893,15 @@ impl Ui {
         Ok(())
     }
     fn resort(&mut self) {
-        order(&mut self.entries, self.sort);
+        let sort = self.sort;
+        if let Some(d) = self.deep.as_mut() {
+            d.results.sort_unstable_by(|a, b| {
+                compare_entries(&a.entry, &b.entry, sort).then_with(|| a.relative.cmp(&b.relative))
+            });
+        } else {
+            order(&mut self.entries, sort);
+        }
+
         visual::set_sort(self.sort);
         unsafe {
             SetWindowTextW(self.direction, w(direction_text(self.sort)).as_ptr());
@@ -1475,13 +1912,25 @@ impl Ui {
         let item = self
             .selected_index()
             .ok_or_else(|| err("Select an entry first."))?;
-        self.entries
-            .get(item)
+        self.active_entry(item)
             .ok_or_else(|| err("Selection is no longer available."))
     }
     fn selected(&self) -> io::Result<(PathBuf, Kind)> {
-        let e = self.selected_entry()?;
-        Ok((self.cwd.join(&e.name), e.kind))
+        let item = self
+            .selected_index()
+            .ok_or_else(|| err("Select an entry first."))?;
+        self.active_path(item)
+    }
+    fn guard_deep_copy(&self, p: &Path, kind: Kind) -> io::Result<()> {
+        if self.deep.is_none() {
+            return Ok(());
+        }
+        let md = contextual(guard_local(p), "Cannot copy search result")?;
+        if kind == Kind::File && md.is_file() || kind == Kind::Dir && md.is_dir() {
+            Ok(())
+        } else {
+            Err(err("Search result changed; repeat the search."))
+        }
     }
     fn activate(&mut self) -> io::Result<()> {
         let (p, k) = contextual(self.selected(), "Cannot open entry")?;
@@ -1516,26 +1965,36 @@ impl Ui {
         Ok(())
     }
     fn up(&mut self) -> io::Result<()> {
+        self.stop_deep(true);
         if let Some(p) = self.cwd.parent() {
             self.enter(p.to_owned())?;
         }
         Ok(())
     }
     fn copy(&self) -> io::Result<()> {
-        let (path, _) = self.selected()?;
+        let (path, kind) = self.selected()?;
+        self.guard_deep_copy(&path, kind)?;
         contextual(copy_text(self.root, path.as_os_str()), "Cannot copy path")?;
         self.message("Path copied to clipboard.");
         Ok(())
     }
     fn copy_name(&self) -> io::Result<()> {
-        contextual(
-            copy_text(self.root, &self.selected_entry()?.name),
-            "Cannot copy name",
-        )?;
+        if self.deep.is_some() {
+            let (path, kind) = self.selected()?;
+            self.guard_deep_copy(&path, kind)?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| err("Search result has no filename."))?;
+            contextual(copy_text(self.root, name), "Cannot copy name")?;
+        } else {
+            contextual(
+                copy_text(self.root, &self.selected_entry()?.name),
+                "Cannot copy name",
+            )?;
+        }
         self.message("Name copied to clipboard.");
         Ok(())
     }
-
     fn focus_kind(&self, h: HWND) -> (Focus, HWND) {
         if h == self.root {
             return (Focus::Root, h);
@@ -1654,16 +2113,22 @@ impl Ui {
             shift: unsafe { GetKeyState(VK_SHIFT as i32) } < 0,
         };
         let (focus, owner) = self.focus_kind(m.hwnd);
+        if self.deep.is_some()
+            && focus == Focus::ComboPopup
+            && key == Key::Escape
+            && !modifiers.alt
+            && !modifiers.control
+        {
+            self.stop_deep(true);
+            return None; // Native dropdown still receives Esc/cancel.
+        }
         let action = shortcut(focus, key, modifiers)?;
         // Held keys must not repeatedly open files or traverse a long history.
         let repeated = m.lParam & (1isize << 30) != 0;
         if repeated
             && !matches!(
                 action,
-                Shortcut::Tab(_)
-                    | Shortcut::FocusAddress
-                    | Shortcut::FocusFilter
-                    | Shortcut::FocusList
+                Shortcut::Tab(_) | Shortcut::FocusAddress | Shortcut::FocusFilter
             )
         {
             return Some(Ok(()));
@@ -1688,12 +2153,7 @@ impl Ui {
                 }
                 Ok(())
             }
-            Shortcut::FocusList => {
-                unsafe {
-                    SetFocus(self.list);
-                }
-                Ok(())
-            }
+            Shortcut::DeepSearch => self.start_deep(),
             Shortcut::Activate => self.activate(),
             Shortcut::GoAddress => self.go_address(),
             Shortcut::CopyPath => self.copy(),
@@ -1750,7 +2210,11 @@ impl Ui {
             REFRESH_BUTTON if h == self.refresh_button && n == 0 => self.reload(),
             PINS if h == self.favorites_button && n == 0 => self.favorites_menu(),
             SEARCH if h == self.search && n == EN_CHANGE as usize => {
-                self.refresh();
+                if self.deep.is_some() {
+                    self.stop_deep(true);
+                } else {
+                    self.refresh();
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -2003,6 +2467,9 @@ pub fn run(
         small: false,
         list_error: false,
         address_sync_failed: false,
+        deep: None,
+        search_task: None,
+        search_generation: 0,
     };
     unsafe {
         SendMessageW(ui.path, EM_SETLIMITTEXT, MAX_PATH_CHARS, 0);
@@ -2011,7 +2478,7 @@ pub fn run(
             ui.search,
             EM_SETCUEBANNER,
             0,
-            w("Filter...").as_ptr() as isize,
+            w("Filter... Enter: Deep").as_ptr() as isize,
         );
     }
     // Size the Unicode editors before setting startup text. No queued
@@ -2037,6 +2504,10 @@ pub fn run(
         }
         if result == 0 {
             return Ok(());
+        }
+        if m.hwnd == root && m.message == WM_TIMER && m.wParam == SEARCH_TIMER_ID {
+            ui.poll_deep();
+            continue;
         }
         if m.hwnd == root && m.message == LAYOUT {
             ui.layout();

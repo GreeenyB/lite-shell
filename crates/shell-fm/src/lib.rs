@@ -2,6 +2,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #[cfg(all(windows, feature = "fm"))]
 mod native;
+#[cfg(feature = "fm")]
+pub mod search;
 #[cfg(all(windows, feature = "fm"))]
 pub use model::{parse_cli, FmArgs};
 #[cfg(all(windows, feature = "fm"))]
@@ -154,6 +156,21 @@ pub mod model {
                     .any(|x| e.eq_ignore_ascii_case(x))
                 })
     }
+
+    /// A search result carries an original relative OS path, never an
+    /// absolute path or a string parsed from the ListView display.
+    pub fn safe_search_relative(raw: &OsStr) -> bool {
+        let Some(s) = raw.to_str() else {
+            return false;
+        };
+        !s.is_empty()
+            && s.len() <= 4096
+            && s.split(['\\', '/'])
+                .all(|p| !p.is_empty() && ordinary(p.as_ref()))
+    }
+    pub fn search_event_current(active: Option<u64>, task: u64, event: u64) -> bool {
+        active == Some(task) && task == event
+    }
     pub fn matches(entries: &[Entry], q: &str) -> Vec<usize> {
         let q = q.to_lowercase();
         entries
@@ -218,20 +235,19 @@ pub mod model {
         pub key: SortKey,
         pub descending: bool,
     }
+    pub fn compare_entries(a: &Entry, b: &Entry, sort: Sort) -> std::cmp::Ordering {
+        let primary = match sort.key {
+            SortKey::Name => directional(name_order(a, b), sort.descending),
+            SortKey::Size => optional_order(a.size, b.size, sort.descending),
+            SortKey::Modified => optional_order(a.modified, b.modified, sort.descending),
+        };
+        a.kind
+            .cmp(&b.kind)
+            .then(primary)
+            .then_with(|| name_order(a, b))
+    }
     pub fn order(entries: &mut [Entry], sort: Sort) {
-        // Directories first, blocked entries last, regardless of direction. Unknown
-        // sizes/times always last within the same kind. Deterministic name tiebreaks.
-        entries.sort_unstable_by(|a, b| {
-            let primary = match sort.key {
-                SortKey::Name => directional(name_order(a, b), sort.descending),
-                SortKey::Size => optional_order(a.size, b.size, sort.descending),
-                SortKey::Modified => optional_order(a.modified, b.modified, sort.descending),
-            };
-            a.kind
-                .cmp(&b.kind)
-                .then(primary)
-                .then_with(|| name_order(a, b))
-        });
+        entries.sort_unstable_by(|a, b| compare_entries(a, b, sort));
     }
     fn name_order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
         a.folded.cmp(&b.folded).then_with(|| a.name.cmp(&b.name))
@@ -803,7 +819,7 @@ pub mod model {
         Tab(bool),
         FocusAddress,
         FocusFilter,
-        FocusList,
+        DeepSearch,
         Activate,
         GoAddress,
         CopyPath,
@@ -848,7 +864,7 @@ pub mod model {
             (_, Key::Tab) => Some(Shortcut::Tab(m.shift)),
             (_, Key::F5) => Some(Shortcut::Refresh),
             (Focus::Address, Key::Enter) => Some(Shortcut::GoAddress),
-            (Focus::Filter, Key::Enter) => Some(Shortcut::FocusList),
+            (Focus::Filter, Key::Enter) => Some(Shortcut::DeepSearch),
             (Focus::List, Key::Enter) => Some(Shortcut::Activate),
             (Focus::List, Key::Backspace) => Some(Shortcut::Parent),
             (Focus::Button, Key::Enter) => Some(Shortcut::ClickButton),
@@ -1095,7 +1111,7 @@ pub mod model {
             );
             assert_eq!(
                 shortcut(Focus::Filter, Key::Enter, plain),
-                Some(Shortcut::FocusList)
+                Some(Shortcut::DeepSearch)
             );
             assert_eq!(shortcut(Focus::Combo, Key::Enter, plain), None);
             assert_eq!(shortcut(Focus::Other, Key::Left, alt), None);
@@ -1556,6 +1572,33 @@ path = 'D:\'
             assert_eq!(
                 Path::new(r"D:\UIT").join("Folder name"),
                 Path::new(r"D:\UIT\Folder name")
+            );
+        }
+
+        #[test]
+        fn search_relative_and_generation_guards() {
+            assert!(safe_search_relative(r"folder\Tài liệu.txt".as_ref()));
+            assert!(safe_search_relative("folder/nested/file.txt".as_ref()));
+            for p in [
+                "",
+                "../escape",
+                r"\root",
+                r"C:\folder",
+                r"\\server\file",
+                r"folder\..\outside",
+                r"folder\NUL",
+                r"folder\file:ads",
+            ] {
+                assert!(!safe_search_relative(p.as_ref()), "{p:?}");
+            }
+            assert!(!safe_search_relative("x".repeat(4097).as_ref()));
+            assert!(search_event_current(Some(7), 7, 7));
+            assert!(!search_event_current(None, 7, 7));
+            assert!(!search_event_current(Some(8), 7, 7));
+            assert!(!search_event_current(Some(8), 8, 7));
+            assert_eq!(
+                shortcut(Focus::Filter, Key::Enter, Modifiers::default()),
+                Some(Shortcut::DeepSearch)
             );
         }
     }

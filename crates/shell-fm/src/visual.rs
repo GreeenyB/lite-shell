@@ -27,6 +27,7 @@ thread_local! {
     static HEADER_HWND:Cell<HWND>=const{Cell::new(null_mut())};
     static LIST_HWND:Cell<HWND>=const{Cell::new(null_mut())};
     static SORT:Cell<Sort>=const{Cell::new(Sort{key:SortKey::Name,descending:false})};
+    static DEEP_SCOPE:Cell<bool>=const{Cell::new(false)};
 }
 pub struct SkinGuard {
     brushes: [HBRUSH; 6],
@@ -128,7 +129,23 @@ pub fn set_sort(sort: Sort) {
         }
     }
 }
+pub fn set_deep_scope(enabled: bool) {
+    DEEP_SCOPE.with(|d| d.set(enabled));
+    let h = HEADER_HWND.with(Cell::get);
+    if !h.is_null() {
+        unsafe {
+            InvalidateRect(h, std::ptr::null(), 1);
+        }
+    }
+}
 fn header_text(index: usize, sort: Sort) -> &'static str {
+    if index == 0 && DEEP_SCOPE.with(Cell::get) {
+        return match (sort.key, sort.descending) {
+            (SortKey::Name, false) => "Relative path ↑",
+            (SortKey::Name, true) => "Relative path ↓",
+            _ => "Relative path",
+        };
+    }
     match (index, sort.key, sort.descending) {
         (0, SortKey::Name, false) => "Name ↑",
         (0, SortKey::Name, true) => "Name ↓",

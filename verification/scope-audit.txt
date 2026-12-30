@@ -1,0 +1,12 @@
+22/22 shell-platform and shell-bar source/manifest/test members byte-identical to verified v0.7.1
+Cargo.toml only release version fields changed
+Cargo.lock only release version fields changed
+crates/shell-core/src/lib.rs only release version fields changed
+crates/shell-app/src/main.rs only release version fields changed
+crates/shell-fm/lite-fm.manifest only release version fields changed
+.github/workflows/ci.yml byte-identical
+tools/check-workarea.ps1 byte-identical
+tools/measure-ram.ps1 byte-identical
+crates/shell-fm/lite-fm.ico byte-identical
+crates/shell-fm/build.rs byte-identical
+New source files: shell-fm/src/search.rs and shell-fm/tests/deep_search.rs

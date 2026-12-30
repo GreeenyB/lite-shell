@@ -1,0 +1,18 @@
+$ cargo test --locked --offline -p shell-fm --all-features --test deep_search
+   Compiling shell-fm v0.7.2 (<project>/crates/shell-fm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running tests/deep_search.rs (target/debug/build/shell-fm/65efc3b9cfc2c006/out/deep_search-65efc3b9cfc2c006)
+
+running 9 tests
+test empty_or_whitespace_query_is_rejected_before_scan ... ok
+test pre_cancelled_scan_emits_no_hits ... ok
+test nested_unicode_name_matches_keep_exact_path_and_kind ... ok
+test symlink_cycles_outside_targets_and_symlink_root_are_never_followed ... ok
+test supplied_local_policy_is_applied_to_children_and_root ... ok
+test individual_and_total_path_byte_limits_are_enforced ... ok
+test visited_result_depth_and_stack_limits_bound_traversal ... ok
+test cancel_retiring_worker_rejects_new_generation_then_releases_permit ... ok
+test drop_does_not_join_worker_and_mailbox_results_remain_bounded ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
