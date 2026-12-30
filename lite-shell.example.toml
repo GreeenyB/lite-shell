@@ -2,6 +2,10 @@ theme = "dark"
 edge = "top"
 # hm, hms, ymd-hm, or dmy-hm
 clock_format = "hm"
+# compact, normal, or tall
+density = "normal"
+# Click-only launcher for trusted configured pins and Files (when enabled).
+quick_launch = false
 # Hides secondary Explorer bars only if --replace-bar is explicitly used.
 hide_secondary = false
 [modules]

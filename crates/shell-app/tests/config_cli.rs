@@ -114,3 +114,21 @@ fn no_symlink_follow() {
     std::os::unix::fs::symlink(real, &link).unwrap();
     assert_eq!(check(&link).status.code(), Some(1));
 }
+
+#[test]
+fn literal_wrong_key_gets_matching_cli_hint() {
+    let temp = Scratch::new();
+    let wrong = temp.file("clock.toml", b"clock='hm'");
+    let out = check(&wrong);
+    assert_eq!(out.status.code(), Some(1));
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        msg.contains("Hint: use top-level clock_format =")
+            && !msg.contains("Hint: use top-level edge ="),
+        "{msg}"
+    );
+    let wrong = temp.file("foo.toml", b"my_position='clock'");
+    let out = check(&wrong);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Hint: check the key spelling"));
+}

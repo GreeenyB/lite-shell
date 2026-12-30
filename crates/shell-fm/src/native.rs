@@ -168,6 +168,52 @@ fn guard_local(path: &Path) -> io::Result<fs::Metadata> {
     }
     Ok(md)
 }
+
+fn contextual<T>(r: io::Result<T>, what: &str) -> io::Result<T> {
+    r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
+}
+#[cfg(feature = "favorites-config")]
+fn read_favorites(p: PathBuf) -> io::Result<Vec<SavedFavorite>> {
+    use std::io::Read;
+    let path = if p.is_absolute() {
+        p
+    } else {
+        resolve_path(&env::current_dir()?, p)?
+    };
+    let md = contextual(guard_local(&path), "Cannot access favorites TOML")?;
+    if !md.is_file() {
+        return Err(err("Favorites TOML must be a regular local file."));
+    }
+    if md.len() > FAVORITES_CONFIG_CAP as u64 {
+        return Err(err("Favorites TOML exceeds 16 KiB."));
+    }
+    let mut bytes = Vec::new();
+    contextual(
+        fs::File::open(&path).and_then(|f| {
+            f.take((FAVORITES_CONFIG_CAP + 1) as u64)
+                .read_to_end(&mut bytes)
+        }),
+        "Cannot read favorites TOML",
+    )?;
+    if bytes.len() > FAVORITES_CONFIG_CAP {
+        return Err(err("Favorites TOML exceeds 16 KiB."));
+    }
+    let s = std::str::from_utf8(&bytes).map_err(|_| err("Favorites TOML must be UTF-8."))?;
+    let saved = parse_saved_favorites(s).map_err(|s| err(&s))?;
+    // Strict explicit opt-in: every configured entry must be a local
+    // accessible ordinary directory at startup; never follow a reparse path.
+    for (i, f) in saved.iter().enumerate() {
+        let context = format!("Cannot load saved favorite #{}", i + 1);
+        if !contextual(guard_local(&f.path), &context)?.is_dir() {
+            return Err(err(&format!("{context}: not a directory.")));
+        }
+    }
+    Ok(saved)
+}
+#[cfg(not(feature = "favorites-config"))]
+fn read_favorites(_p: PathBuf) -> io::Result<Vec<SavedFavorite>> {
+    Err(err("This build omits favorites-config."))
+}
 fn list_dir(path: &Path) -> io::Result<(Vec<Entry>, bool, usize)> {
     if !guard_local(path)?.is_dir() {
         return Err(err("Not a directory."));
@@ -336,6 +382,7 @@ struct Ui {
     pinremove: HWND,
     pinlabel: HWND,
     pins: Pins,
+    saved: Vec<SavedFavorite>,
     search: HWND,
     list: HWND,
     path: HWND,
@@ -547,25 +594,40 @@ impl Ui {
         Ok(())
     }
 
-    fn pin_index(&self) -> Option<usize> {
+    fn pin_index(&self) -> Option<PinRow> {
         let idx = unsafe { SendMessageW(self.pinbox, CB_GETCURSEL, 0, 0) };
         usize::try_from(idx)
             .ok()
-            .filter(|i| *i < self.pins.paths().len())
+            .and_then(|i| pin_row(i, self.saved.len(), self.pins.paths().len()))
     }
     fn pin_buttons(&self) {
-        let selected = self.pin_index().is_some() as i32;
+        let selected = self.pin_index();
         unsafe {
-            EnableWindow(self.pinopen, selected);
-            EnableWindow(self.pinremove, selected);
+            EnableWindow(self.pinopen, selected.is_some() as i32);
+            // Immutable saved favorites are only editable in the user's TOML.
+            EnableWindow(
+                self.pinremove,
+                matches!(selected, Some(PinRow::Session(_))) as i32,
+            );
         }
     }
     fn refresh_pins(&mut self, preferred: Option<usize>) -> io::Result<()> {
         let names: Vec<_> = self
-            .pins
-            .paths()
+            .saved
             .iter()
-            .map(|p| label(p.as_os_str()))
+            .map(|f| {
+                let path = label(f.path.as_os_str());
+                match f.label.as_ref() {
+                    Some(name) => format!("[saved] {name} — {path}"),
+                    None => format!("[saved] {path}"),
+                }
+            })
+            .chain(
+                self.pins
+                    .paths()
+                    .iter()
+                    .map(|p| format!("[session] {}", label(p.as_os_str()))),
+            )
             .collect();
         if let Err(e) = fill_combo(self.pinbox, &names) {
             unsafe {
@@ -584,11 +646,21 @@ impl Ui {
         Ok(())
     }
     fn pin_here(&mut self) -> io::Result<()> {
-        if !guard_local(&self.cwd)?.is_dir() {
-            return Err(err("Current directory cannot be pinned."));
+        if !contextual(guard_local(&self.cwd), "Cannot pin directory")?.is_dir() {
+            return Err(err("Cannot pin: current directory no longer exists."));
+        }
+        if let Some(i) = self.saved.iter().position(|f| f.path == self.cwd) {
+            self.refresh_pins(Some(i))?;
+            self.message("Already in saved favorites (read-only).");
+            return Ok(());
         }
         let result = self.pins.add(self.cwd.clone());
-        let preferred = self.pins.paths().iter().position(|p| p == &self.cwd);
+        let preferred = self
+            .pins
+            .paths()
+            .iter()
+            .position(|p| p == &self.cwd)
+            .map(|i| self.saved.len() + i);
         self.refresh_pins(preferred)?;
         self.message(match result {
             PinResult::Added => "Pinned for this session only.",
@@ -598,15 +670,27 @@ impl Ui {
         Ok(())
     }
     fn pin_open(&mut self) -> io::Result<()> {
-        let idx = self.pin_index().ok_or_else(|| err("Select a pin first."))?;
-        let path = self.pins.paths()[idx].clone();
-        // Every saved path is revalidated; a removable drive may have changed.
-        self.enter(path)
+        let idx = self
+            .pin_index()
+            .ok_or_else(|| err("Select a favorite or pin first."))?;
+        let path = match idx {
+            PinRow::Saved(i) => self.saved[i].path.clone(),
+            PinRow::Session(i) => self.pins.paths()[i].clone(),
+        };
+        // Every configured/session path is revalidated on activation.
+        contextual(self.enter(path), "Cannot open favorite/pin")
     }
     fn pin_remove(&mut self) -> io::Result<()> {
-        let idx = self.pin_index().ok_or_else(|| err("Select a pin first."))?;
+        let idx =
+            match self.pin_index() {
+                Some(PinRow::Session(i)) => i,
+                Some(PinRow::Saved(_)) => return Err(err(
+                    "Saved favorites are read-only; edit the TOML and restart the file browser.",
+                )),
+                None => return Err(err("Select a session pin first.")),
+            };
         self.pins.remove(idx);
-        let next = idx.min(self.pins.paths().len().saturating_sub(1));
+        let next = self.saved.len() + idx.min(self.pins.paths().len().saturating_sub(1));
         self.refresh_pins(Some(next))?;
         self.message("Session pin removed. No files changed.");
         Ok(())
@@ -681,7 +765,10 @@ impl Ui {
     }
     fn update_dir(&mut self, next: PathBuf, travel: Option<Travel>) -> io::Result<()> {
         // Until read succeeds, neither current folder nor history is changed.
-        let (mut entries, capped, skipped) = list_dir(&next)?;
+        let (mut entries, capped, skipped) = contextual(
+            list_dir(&next),
+            "Cannot open folder (current folder unchanged)",
+        )?;
         order(&mut entries, self.sort);
         if let Some(d) = travel {
             self.history.commit(d, self.cwd.clone());
@@ -711,8 +798,11 @@ impl Ui {
         Ok(())
     }
     fn go_address(&mut self) -> io::Result<()> {
-        let raw = read_text(self.path, MAX_PATH_CHARS)?;
-        let next = resolve_path(&self.cwd, PathBuf::from(raw))?;
+        let raw = contextual(read_text(self.path, MAX_PATH_CHARS), "Cannot read address")?;
+        let next = contextual(
+            resolve_path(&self.cwd, PathBuf::from(raw)),
+            "Invalid directory address",
+        )?;
         self.enter(next)?;
         unsafe {
             SetFocus(self.list);
@@ -759,8 +849,13 @@ impl Ui {
         Ok((self.cwd.join(&e.name), e.kind))
     }
     fn activate(&mut self) -> io::Result<()> {
-        let (p, k) = self.selected()?;
-        let md = guard_local(&p)?;
+        let (p, k) = contextual(self.selected(), "Cannot open entry")?;
+        if k == Kind::Blocked {
+            return Err(err(
+                "This entry is blocked. Copy path/name is available; no file opened.",
+            ));
+        }
+        let md = contextual(guard_local(&p), "Cannot open selected entry")?;
         if k == Kind::Dir && md.is_dir() {
             return self.enter(p);
         }
@@ -792,12 +887,16 @@ impl Ui {
         Ok(())
     }
     fn copy(&self) -> io::Result<()> {
-        copy_text(self.root, self.selected()?.0.as_os_str())?;
+        let (path, _) = self.selected()?;
+        contextual(copy_text(self.root, path.as_os_str()), "Cannot copy path")?;
         self.message("Path copied to clipboard.");
         Ok(())
     }
     fn copy_name(&self) -> io::Result<()> {
-        copy_text(self.root, &self.selected_entry()?.name)?;
+        contextual(
+            copy_text(self.root, &self.selected_entry()?.name),
+            "Cannot copy name",
+        )?;
         self.message("Name copied to clipboard.");
         Ok(())
     }
@@ -905,6 +1004,7 @@ impl Ui {
             VK_BACK => Key::Backspace,
             0x43 => Key::C,
             0x44 => Key::D,
+            0x46 => Key::F,
             0x4c => Key::L,
             VK_F5 => Key::F5,
             _ => Key::Other,
@@ -1023,7 +1123,7 @@ impl Ui {
         }
     }
 }
-pub fn run(start: Option<PathBuf>) -> io::Result<()> {
+pub fn run(start: Option<PathBuf>, favorites: Option<PathBuf>) -> io::Result<()> {
     let class = w(CLASS);
     let mname = w("Local\\LiteShell.Files.v01.Instance");
     // Keep the handle alive for the whole UI lifetime, even when other clients exit.
@@ -1045,6 +1145,10 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         }
         return Ok(());
     }
+    let saved = match favorites {
+        Some(p) => read_favorites(p)?,
+        None => Vec::new(),
+    };
     let first = match start {
         Some(p) if p.is_absolute() => p,
         Some(p) => resolve_path(&env::current_dir()?, p)?,
@@ -1183,8 +1287,21 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         pinremove: child(
             root, "BUTTON", "Remove", PIN_REMOVE, WS_TABSTOP, 0, instance,
         )?,
-        pinlabel: child(root, "STATIC", "Session pins", 120, 0x80, 0, instance)?,
+        pinlabel: child(
+            root,
+            "STATIC",
+            if saved.is_empty() {
+                "Session pins"
+            } else {
+                "Favorites/pins"
+            },
+            120,
+            0x80,
+            0,
+            instance,
+        )?,
         pins: Pins::default(),
+        saved,
         search: child(
             root,
             "EDIT",
@@ -1240,7 +1357,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             ui.search,
             0x1501,
             1,
-            w("Filter this folder (Ctrl+L)").as_ptr() as isize,
+            w("Filter this folder (Ctrl+F/L)").as_ptr() as isize,
         );
     }
     ui.reload_drives()?;

@@ -1,0 +1,4 @@
+    Checking shell-fm v0.4.0 (<project>/crates/shell-fm)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+    Checking shell-fm v0.4.0 (<project>/crates/shell-fm)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s

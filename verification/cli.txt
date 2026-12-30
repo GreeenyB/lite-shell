@@ -1,5 +1,5 @@
-lite-shell 0.3.0
-lite-shell 0.3.0
+lite-shell 0.4.0
+lite-shell 0.4.0
   --try                overlay; native taskbar stays visible (default)
   --replace-bar        temporarily hide Explorer taskbars; independent recovery guard
   --restore            ask the running session to restore Explorer
@@ -9,14 +9,27 @@ lite-shell 0.3.0
   --print-default-config write default TOML to stdout, no GUI
   --help | --version
 Exit using the bar's Exit button or Ctrl+C in its console.
-lite-shell: use a config path without '..'
 Config OK (syntax and schema; no GUI or application launch)
 Config OK (syntax and schema; no GUI or application launch)
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | position = 'bottom'
+1 | position = 'test'
   | ^^^^^^^^
-unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `pins`, `modules`
+unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `pins`, `modules`
 
-Hint: use edge = "top" or "bottom" (not position). See --print-default-config for valid keys.
+Hint: use top-level edge = "top" or "bottom" (not position). See --print-default-config.
+lite-shell: Invalid config: TOML parse error at line 1, column 1
+  |
+1 | clock = 'test'
+  | ^^^^^
+unknown field `clock`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `pins`, `modules`
+
+Hint: use top-level clock_format = "hm", "hms", "ymd-hm" or "dmy-hm" (not clock). See --print-default-config.
+lite-shell: Invalid config: TOML parse error at line 1, column 1
+  |
+1 | unknown_key = 'test'
+  | ^^^^^^^^^^^
+unknown field `unknown_key`, expected one of `hide_secondary`, `theme`, `edge`, `clock_format`, `density`, `quick_launch`, `pins`, `modules`
+
+Hint: check the key spelling and section; use --print-default-config for valid settings.
 lite-shell: Unknown option "--bogus"; try --help

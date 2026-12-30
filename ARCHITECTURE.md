@@ -1,4 +1,4 @@
-# Architecture • 0.3
+# Architecture • 0.4
 
 One Cargo workspace; no background service, network runtime, plugin loader, graphics framework, or replacement of the login shell. Explorer.exe stays alive. Single interactive session, standard user, Windows 10/11 x64.
 
@@ -6,8 +6,8 @@ One Cargo workspace; no background service, network runtime, plugin loader, grap
 |---|---|
 | shell-core | Pure Rust: strict small TOML config, CLI, state, bounded action FIFO and Module trait; no Win32, threads, handles or unsafe. Portable unit tests run on Linux. |
 | shell-platform | Windows-only task/window inspection, feature-gated RAII out-of-context WinEvent subscription, activation, session singleton, stop event, authenticated child recovery helper, tray checks, edge-aware AppBar RAII, and direct pinned executable launch by explicit action. |
-| shell-bar | Core Module implementation maps clicks to actions. A native window runs GetMessage and draws with GDI. Out-of-context WinEvent hooks coalesce changes; bounded clock presets and a native hover title do not require another global hook. The bar holds an owned, bounded live-window icon cache. Middle clicks and nonmodal context actions operate on captured HWND/PID identities so stale actions can be rejected; there is no loop enumerating windows on each clock tick. A low-frequency timer updates time/observes session health. |
-| shell-fm | Separate executable lite-fm.exe: native edit/list/button controls, bounded local directory model with finite history, local drive picker, and sort/filter metadata; explicit file actions. Standard OS file association, no shell command construction. |
+| shell-bar | Core Module implementation maps clicks to actions. A native window runs GetMessage and draws with GDI. Out-of-context WinEvent hooks coalesce changes; bounded clock and density presets, lazy title tooltip and optional click-only quick launch do not require another global hook or periodic timer. A launcher action selects a trusted configured pin or Files, not an indexed app or shell command. The bar holds an owned, bounded live-window icon cache. Middle clicks and nonmodal context actions operate on captured HWND/PID identities so stale actions can be rejected; there is no loop enumerating windows on each clock tick. A low-frequency timer updates time/observes session health. |
+| shell-fm | Separate executable lite-fm.exe: native edit/list/button controls, bounded local directory model with finite history, local drive picker, sort/filter metadata and optional explicitly loaded read-only favorites; explicit file actions. Standard OS file association, no shell command construction. |
 | shell-app | CLI/config composition root. Normal shell mode starts one bar; replacement adds a second, non-UI recovery process. --fm only starts the sibling process. |
 
 ## Lifecycle

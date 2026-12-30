@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Key-specific config validation diagnostics, density presets, contrast theme, stronger active marker.
+- Click-only configured-pin/Files Quick Launch; a lazy native tooltip created only after actual clipped-title hover.
+- FM filter shortcut alias, clearer errors and optional bounded local favorites loaded from explicit read-only TOML.
+- No new global hook, background scanner, daemon, telemetry/updater or persistent shell changes.
+- Native Windows runtime and RAM of this version remain pending.
+
 ## 0.3.0
 
 - Read-only config check/print commands; explicit diagnostics for wrong keys and finite clock presets.

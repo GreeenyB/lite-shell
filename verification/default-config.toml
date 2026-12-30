@@ -1,7 +1,9 @@
-# lite-shell 0.3.0 default configuration
+# lite-shell 0.4.0 default configuration
 theme = "dark"
 edge = "top"
 clock_format = "hm"
+density = "normal"
+quick_launch = false
 hide_secondary = false
 # Pins are empty by default; append [[pins]] tables to define trusted executables.
 [modules]

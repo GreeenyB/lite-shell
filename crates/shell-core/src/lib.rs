@@ -23,6 +23,7 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+    Contrast,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,11 +57,22 @@ pub enum ClockFormat {
     YmdHm,
     DmyHm,
 }
+/// Fixed density presets; the platform converts logical size to physical pixels.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Tall,
+}
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.3.0 default configuration\n",
+    "# lite-shell 0.4.0 default configuration\n",
     "theme = \"dark\"\n",
     "edge = \"top\"\n",
     "clock_format = \"hm\"\n",
+    "density = \"normal\"\n",
+    "quick_launch = false\n",
     "hide_secondary = false\n",
     "# Pins are empty by default; append [[pins]] tables to define trusted executables.\n",
     "[modules]\n",
@@ -84,6 +96,8 @@ pub struct Config {
     pub theme: Theme,
     pub edge: Edge,
     pub clock_format: ClockFormat,
+    pub density: Density,
+    pub quick_launch: bool,
     pub pins: Vec<PinnedApp>,
     pub modules: Modules,
 }
@@ -92,13 +106,15 @@ impl Config {
         if s.len() > CONFIG_CAP {
             return Err(Error("config exceeds 16 KiB".into()));
         }
-        let c: Self = toml::from_str(s.trim_start_matches('\u{feff}'))
-            .map_err(|e| {
-                let hint=if e.message().contains("unknown field") {
-                    "\nHint: use edge = \"top\" or \"bottom\" (not position). See --print-default-config for valid keys."
-                }else{""};
-                Error(format!("Invalid config: {e}{hint}"))
-            })?;
+        let c: Self = toml::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| {
+            // e.message() is the parser's diagnostic, not Display's echoed
+            // source line. Parse the complete unknown-field delimiter rather
+            // than searching for user-provided text or substrings in a value.
+            Error(format!(
+                "Invalid config: {e}{}",
+                unknown_field_hint(e.message())
+            ))
+        })?;
         if c.pins.len() > 8 {
             return Err(Error("at most 8 pins".into()));
         }
@@ -127,6 +143,18 @@ impl Config {
             }
         }
         Ok(c)
+    }
+}
+fn unknown_field_hint(message: &str) -> &'static str {
+    let Some(tail) = message.strip_prefix("unknown field `") else {
+        return "";
+    };
+    // Serde emits an unknown key then the static expected-fields suffix. From
+    // the right, a quoted key that itself contains a delimiter remains one key.
+    match tail.rsplit_once("`, expected ").map(|(key,_)|key) {
+        Some("position")=>"\nHint: use top-level edge = \"top\" or \"bottom\" (not position). See --print-default-config.",
+        Some("clock")=>"\nHint: use top-level clock_format = \"hm\", \"hms\", \"ymd-hm\" or \"dmy-hm\" (not clock). See --print-default-config.",
+        _=>"\nHint: check the key spelling and section; use --print-default-config for valid settings.",
     }
 }
 fn hidden_char(c: char) -> bool {
@@ -586,6 +614,60 @@ mod v03_tests {
             msg.contains("position")
                 && msg.contains("edge")
                 && msg.contains("--print-default-config")
+        );
+    }
+}
+
+#[cfg(test)]
+mod v04_tests {
+    use super::*;
+    #[test]
+    fn exact_key_hints() {
+        let p = Config::parse("position='bottom'").unwrap_err().0;
+        let c = Config::parse("clock='hm'").unwrap_err().0;
+        let arbitrary = Config::parse("clockwise='hm'").unwrap_err().0;
+        let value = Config::parse("theme='unknown field `clock`'")
+            .unwrap_err()
+            .0;
+        assert!(p.contains("Hint: use top-level edge ="));
+        assert!(
+            c.contains("Hint: use top-level clock_format =")
+                && !c.contains("Hint: use top-level edge =")
+        );
+        assert!(arbitrary.contains("Hint: check the key spelling"));
+        assert!(!value.contains("Hint:"));
+    }
+    #[test]
+    fn weird_quoted_key_gets_generic_hint() {
+        let err = Config::parse(r#"'clock`, expected x' = "hm""#)
+            .unwrap_err()
+            .0;
+        assert!(err.contains("Hint: check the key spelling"), "{err}");
+    }
+    #[test]
+    fn density_and_launcher_config() {
+        assert_eq!(Config::parse("").unwrap().density, Density::Normal);
+        assert!(!Config::parse("").unwrap().quick_launch);
+        for (input, expected) in [
+            ("compact", Density::Compact),
+            ("normal", Density::Normal),
+            ("tall", Density::Tall),
+        ] {
+            let c = Config::parse(&format!(
+                "density='{input}'\nquick_launch=true\ntheme='contrast'"
+            ))
+            .unwrap();
+            assert_eq!(c.density, expected);
+            assert!(c.quick_launch);
+            assert_eq!(c.theme, Theme::Contrast);
+        }
+        assert!(Config::parse("density=99").is_err());
+    }
+    #[test]
+    fn current_print_template_still_roundtrips() {
+        assert_eq!(
+            Config::parse(DEFAULT_CONFIG_TOML).unwrap(),
+            Config::default()
         );
     }
 }

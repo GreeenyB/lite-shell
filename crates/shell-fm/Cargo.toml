@@ -5,8 +5,12 @@ version.workspace = true
 edition="2021"
 publish=false
 [features]
-default=["fm"]
+default=["fm","favorites-config"]
 fm=[]
+favorites-config=["dep:serde","dep:toml"]
+[dependencies]
+serde = {version="1",features=["derive"],optional=true}
+toml = {version="0.8",default-features=false,features=["parse"],optional=true}
 [[bin]]
 name="lite-fm"
 path="src/main.rs"

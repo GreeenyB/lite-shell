@@ -34,10 +34,11 @@ impl Module for BarModule {
 
 #[cfg(any(windows, test))]
 mod layout {
-    use shell_core::ClockFormat;
+    use shell_core::{ClockFormat, Density};
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Item {
         Files,
+        Launcher,
         Pin(usize),
         Window(usize),
         MenuTarget,
@@ -50,6 +51,30 @@ mod layout {
         Close,
     }
     pub type Slots = Vec<(i32, i32, Item)>;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LaunchSlot {
+        None,
+        Launch,
+        Back,
+    }
+    pub fn bar_height(d: Density) -> i32 {
+        match d {
+            Density::Compact => 26,
+            Density::Normal => 32,
+            Density::Tall => 40,
+        }
+    }
+    pub fn font_height(d: Density) -> i32 {
+        match d {
+            Density::Compact => 12,
+            Density::Normal => 14,
+            Density::Tall => 16,
+        }
+    }
+    fn density_width(n: i32, d: Density) -> i32 {
+        n * font_height(d) / 14
+    }
+
     pub fn clock_width(clock: ClockFormat) -> i32 {
         match clock {
             ClockFormat::Hm => 65,
@@ -74,6 +99,7 @@ mod layout {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // pure geometry inputs are deliberately explicit
     pub fn place(
         width: i32,
         dpi: u32,
@@ -82,9 +108,13 @@ mod layout {
         windows: usize,
         page: usize,
         clock: ClockFormat,
+        density: Density,
+        launcher: LaunchSlot,
     ) -> (Slots, usize) {
         let count = pins.saturating_add(windows);
-        let scale = |n: i32| (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32;
+        let scale = |n: i32| {
+            (i64::from(density_width(n, density)) * i64::from(dpi.clamp(48, 768)) / 96) as i32
+        };
         let width = width.max(0);
         let mut s = Vec::new();
         let mut l = 0;
@@ -94,15 +124,24 @@ mod layout {
             r -= c;
             s.push((r, width, Item::Close));
         }
-        let c = scale(clock_width(clock)).min(r);
-        if c > 0 {
-            s.push((r - c, r, Item::Clock));
-            r -= c;
+        if launcher != LaunchSlot::Back {
+            let c = scale(clock_width(clock)).min(r);
+            if c > 0 {
+                s.push((r - c, r, Item::Clock));
+                r -= c;
+            }
+        }
+        if launcher != LaunchSlot::None {
+            let c = scale(76).min(r - l);
+            if c > 0 {
+                s.push((l, l + c, Item::Launcher));
+                l += c;
+            }
         }
         if files {
-            let w = scale(64).min(r);
+            let w = scale(64).min(r - l);
             if w > 0 {
-                s.push((0, w, Item::Files));
+                s.push((l, l + w, Item::Files));
                 l += w;
             }
         }
@@ -144,8 +183,10 @@ mod layout {
     }
     /// A modeless action strip uses full-size buttons or is unavailable.
     /// The Close button is never a left/right ambiguity on narrow layouts.
-    pub fn menu(width: i32, dpi: u32) -> Option<Slots> {
-        let scale = |n: i32| (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32;
+    pub fn menu(width: i32, dpi: u32, density: Density) -> Option<Slots> {
+        let scale = |n: i32| {
+            (i64::from(density_width(n, density)) * i64::from(dpi.clamp(48, 768)) / 96) as i32
+        };
         let sizes = [scale(84), scale(84), scale(64), scale(72), scale(48)];
         let total: i32 = sizes.iter().sum();
         if width < total + scale(100) {
@@ -191,7 +232,84 @@ pub use native::run;
 mod tests {
     use super::*;
     use layout::*;
-    use shell_core::ClockFormat;
+    use shell_core::{ClockFormat, Density};
+    #[test]
+    fn density_sizes_and_launcher_bounds() {
+        assert_eq!(
+            [
+                bar_height(Density::Compact),
+                bar_height(Density::Normal),
+                bar_height(Density::Tall)
+            ],
+            [26, 32, 40]
+        );
+        assert_eq!(
+            [
+                font_height(Density::Compact),
+                font_height(Density::Normal),
+                font_height(Density::Tall)
+            ],
+            [12, 14, 16]
+        );
+        for density in [Density::Compact, Density::Normal, Density::Tall] {
+            for width in [160, 480, 1600] {
+                for quick in [LaunchSlot::None, LaunchSlot::Launch, LaunchSlot::Back] {
+                    let (mut s, _) = place(
+                        width,
+                        96,
+                        true,
+                        12,
+                        20,
+                        0,
+                        ClockFormat::DmyHm,
+                        density,
+                        quick,
+                    );
+                    s.sort_by_key(|v| v.0);
+                    assert!(s.iter().all(|v| v.0 >= 0 && v.1 > v.0 && v.1 <= width));
+                    assert!(s.windows(2).all(|v| v[0].1 <= v[1].0));
+                    if quick == LaunchSlot::None {
+                        assert!(s.iter().all(|v| v.2 != Item::Launcher));
+                    }
+                    if quick == LaunchSlot::Back {
+                        assert!(s.iter().all(|v| v.2 != Item::Clock));
+                    }
+                }
+            }
+            let mut found = vec![];
+            let (_, pages) = place(
+                800,
+                96,
+                true,
+                23,
+                0,
+                0,
+                ClockFormat::Hm,
+                density,
+                LaunchSlot::Back,
+            );
+            for n in 0..pages {
+                for (_, _, i) in place(
+                    800,
+                    96,
+                    true,
+                    23,
+                    0,
+                    n,
+                    ClockFormat::Hm,
+                    density,
+                    LaunchSlot::Back,
+                )
+                .0
+                {
+                    if let Item::Pin(p) = i {
+                        found.push(p);
+                    }
+                }
+            }
+            assert_eq!(found, (0..23).collect::<Vec<_>>());
+        }
+    }
     #[test]
     fn formats_exact_local_fields() {
         for (fmt, expected) in [
@@ -212,7 +330,17 @@ mod tests {
             ClockFormat::DmyHm,
         ] {
             for width in [120, 360, 800, 1920] {
-                let (mut tiles, _) = place(width, 96, true, 4, 50, 0, fmt);
+                let (mut tiles, _) = place(
+                    width,
+                    96,
+                    true,
+                    4,
+                    50,
+                    0,
+                    fmt,
+                    Density::Normal,
+                    LaunchSlot::None,
+                );
                 tiles.sort_by_key(|v| v.0);
                 assert!(tiles.iter().all(|v| v.0 >= 0 && v.1 <= width && v.1 > v.0));
                 assert!(tiles.windows(2).all(|p| p[0].1 <= p[1].0));
@@ -256,7 +384,17 @@ mod tests {
     fn tiles_stay_in_bounds_do_not_overlap() {
         for w in [0, 1, 24, 82, 180, 480, 2560] {
             for dpi in [48, 96, 144, 192, 768] {
-                let (mut s, _) = place(w, dpi, true, 6, 70, 999, ClockFormat::Hm);
+                let (mut s, _) = place(
+                    w,
+                    dpi,
+                    true,
+                    6,
+                    70,
+                    999,
+                    ClockFormat::Hm,
+                    Density::Normal,
+                    LaunchSlot::None,
+                );
                 s.sort_by_key(|x| x.0);
                 assert!(s.iter().all(|(a, b, _)| *a >= 0 && b > a && *b <= w));
                 assert!(s.windows(2).all(|p| p[0].1 <= p[1].0));
@@ -265,11 +403,33 @@ mod tests {
     }
     #[test]
     fn pins_and_windows_paginate_without_starvation() {
-        let (_, pages) = place(610, 96, true, 17, 30, 0, ClockFormat::Hm);
+        let (_, pages) = place(
+            610,
+            96,
+            true,
+            17,
+            30,
+            0,
+            ClockFormat::Hm,
+            Density::Normal,
+            LaunchSlot::None,
+        );
         let mut pins = vec![];
         let mut windows = vec![];
         for page in 0..pages {
-            for (_, _, item) in place(610, 96, true, 17, 30, page, ClockFormat::Hm).0 {
+            for (_, _, item) in place(
+                610,
+                96,
+                true,
+                17,
+                30,
+                page,
+                ClockFormat::Hm,
+                Density::Normal,
+                LaunchSlot::None,
+            )
+            .0
+            {
                 match item {
                     Item::Pin(i) => pins.push(i),
                     Item::Window(i) => windows.push(i),
@@ -282,8 +442,8 @@ mod tests {
     }
     #[test]
     fn right_click_actions_not_truncated_into_misleading_buttons() {
-        assert!(menu(400, 96).is_none());
-        let s = menu(610, 96).unwrap();
+        assert!(menu(400, 96, Density::Normal).is_none());
+        let s = menu(610, 96, Density::Normal).unwrap();
         assert_eq!(s.len(), 6);
         assert_eq!(s.first().unwrap().2, Item::MenuTarget);
         assert_eq!(s.last().unwrap().1, 610);
@@ -320,9 +480,31 @@ mod tests {
     #[test]
     fn paging_shows_every_window() {
         let mut seen = vec![];
-        let (_, n) = place(700, 96, false, 0, 29, 0, ClockFormat::Hm);
+        let (_, n) = place(
+            700,
+            96,
+            false,
+            0,
+            29,
+            0,
+            ClockFormat::Hm,
+            Density::Normal,
+            LaunchSlot::None,
+        );
         for p in 0..n {
-            for (_, _, i) in place(700, 96, false, 0, 29, p, ClockFormat::Hm).0 {
+            for (_, _, i) in place(
+                700,
+                96,
+                false,
+                0,
+                29,
+                p,
+                ClockFormat::Hm,
+                Density::Normal,
+                LaunchSlot::None,
+            )
+            .0
+            {
                 if let Item::Window(i) = i {
                     seen.push(i)
                 }

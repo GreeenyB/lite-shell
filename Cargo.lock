@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "shell-app"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "shell-bar",
  "shell-core",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "shell-bar"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "shell-core",
  "shell-platform",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "shell-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "toml",
@@ -115,14 +115,16 @@ dependencies = [
 
 [[package]]
 name = "shell-fm"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
+ "serde",
+ "toml",
  "windows-sys",
 ]
 
 [[package]]
 name = "shell-platform"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "windows-sys",
 ]

@@ -1,10 +1,12 @@
-    Checking shell-core v0.3.0 (<project>/crates/shell-core)
-    Checking shell-app v0.3.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
     Checking windows-sys v0.59.0
-    Checking shell-platform v0.3.0 (<project>/crates/shell-platform)
-    Checking shell-bar v0.3.0 (<project>/crates/shell-bar)
-    Checking shell-app v0.3.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.89s
-    Checking shell-app v0.3.0 (<project>/crates/shell-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+    Checking shell-core v0.4.0 (<project>/crates/shell-core)
+    Checking shell-platform v0.4.0 (<project>/crates/shell-platform)
+    Checking shell-app v0.4.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.12s
+    Checking windows-sys v0.59.0
+    Checking shell-platform v0.4.0 (<project>/crates/shell-platform)
+    Checking shell-bar v0.4.0 (<project>/crates/shell-bar)
+    Checking shell-app v0.4.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.72s
+    Checking shell-app v0.4.0 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s

@@ -3,9 +3,13 @@
 #[cfg(all(windows, feature = "fm"))]
 mod native;
 #[cfg(all(windows, feature = "fm"))]
+pub use model::{parse_cli, FmArgs};
+#[cfg(all(windows, feature = "fm"))]
 pub use native::{run, show_error};
-#[cfg(any(test, all(windows, feature = "fm")))]
-mod model {
+// Portable file-manager policy, CLI, and view-model API. Kept separate from
+// native window and file-system access; available to Linux tests and helpers.
+#[cfg(any(test, feature = "fm", feature = "favorites-config"))]
+pub mod model {
     use std::ffi::{OsStr, OsString};
     pub const LIMIT: usize = 4096;
     #[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
@@ -246,6 +250,131 @@ mod model {
             .fold(0u64, u64::saturating_add)
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct FmArgs {
+        pub start: Option<std::path::PathBuf>,
+        pub favorites: Option<std::path::PathBuf>,
+    }
+    pub fn parse_cli<I: IntoIterator<Item = OsString>>(args: I) -> Result<FmArgs, String> {
+        let mut it = args.into_iter().peekable();
+        let mut favorites = None;
+        if it.peek().is_some_and(|x| x == "--favorites") {
+            it.next();
+            if !cfg!(feature = "favorites-config") {
+                return Err("This build omits favorites-config. Rebuild with --features fm,favorites-config.".into());
+            }
+            favorites = Some(
+                it.next()
+                    .filter(|x| !x.is_empty() && !x.to_string_lossy().starts_with('-'))
+                    .ok_or_else(|| "Missing local TOML filename after --favorites.".to_owned())?
+                    .into(),
+            );
+        }
+        let start = it.next().map(std::path::PathBuf::from);
+        if it.next().is_some()
+            || start
+                .as_ref()
+                .is_some_and(|p| p.as_os_str().is_empty() || p.to_string_lossy().starts_with('-'))
+        {
+            return Err(
+                "Usage: lite-fm.exe [--favorites LOCAL_TOML_PATH] [LOCAL_DIRECTORY]".into(),
+            );
+        }
+        Ok(FmArgs { start, favorites })
+    }
+    #[cfg(feature = "favorites-config")]
+    pub const SAVED_LIMIT: usize = 12;
+    #[cfg(feature = "favorites-config")]
+    pub const FAVORITES_CONFIG_CAP: usize = 16 * 1024;
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SavedFavorite {
+        pub path: std::path::PathBuf,
+        pub label: Option<String>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PinRow {
+        Saved(usize),
+        Session(usize),
+    }
+    pub fn pin_row(row: usize, saved_len: usize, session_len: usize) -> Option<PinRow> {
+        if row < saved_len {
+            return Some(PinRow::Saved(row));
+        }
+        let i = row - saved_len;
+        (i < session_len).then_some(PinRow::Session(i))
+    }
+    #[cfg(feature = "favorites-config")]
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FavoritesInput {
+        favorites: Vec<FavoriteInput>,
+    }
+    #[cfg(feature = "favorites-config")]
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FavoriteInput {
+        path: String,
+        label: Option<String>,
+    }
+    #[cfg(feature = "favorites-config")]
+    fn local_favorite_shape(s: &str) -> Option<String> {
+        let b = s.as_bytes();
+        if b.len() < 3
+            || s.encode_utf16().count() > 4096
+            || !b[0].is_ascii_alphabetic()
+            || b[1] != b':'
+            || !matches!(b[2], b'/' | b'\\')
+        {
+            return None;
+        }
+        let rest = &s[3..];
+        // Exactly one optional trailing separator; repeated separators, dot
+        // components, devices, ADS and non-local namespace syntax are rejected.
+        let rest = rest.strip_suffix(['\\', '/']).unwrap_or(rest);
+        if !rest.is_empty() && rest.split(['\\', '/']).any(|n| !ordinary(n.as_ref())) {
+            return None;
+        }
+        if rest.is_empty() && !s[3..].is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}:\\{}",
+            char::from(b[0].to_ascii_uppercase()),
+            rest.replace('/', "\\")
+        ))
+    }
+    #[cfg(feature = "favorites-config")]
+    pub fn parse_saved_favorites(s: &str) -> Result<Vec<SavedFavorite>, String> {
+        if s.len() > FAVORITES_CONFIG_CAP {
+            return Err("Favorites TOML exceeds 16 KiB.".into());
+        }
+        let input: FavoritesInput = toml::from_str(s.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Invalid favorites TOML: {}", e.message()))?;
+        if input.favorites.len() > SAVED_LIMIT {
+            return Err("At most 12 saved favorites are allowed.".into());
+        }
+        let mut saved = Vec::<SavedFavorite>::new();
+        for (i, item) in input.favorites.into_iter().enumerate() {
+            let raw=local_favorite_shape(&item.path).ok_or_else(||format!("Saved favorite #{} requires an absolute local drive-letter directory without reserved path components.",i+1))?;
+            if item.label.as_ref().is_some_and(|x| {
+                x.trim().is_empty() || x.chars().count() > 32 || label(x.as_ref()) != *x
+            }) {
+                return Err(format!(
+                    "Saved favorite #{} label must contain 1–32 visible characters.",
+                    i + 1
+                ));
+            }
+            let path: std::path::PathBuf = raw.into();
+            if saved.iter().any(|x| x.path == path) {
+                continue;
+            }
+            saved.push(SavedFavorite {
+                path,
+                label: item.label,
+            });
+        }
+        Ok(saved)
+    }
     pub const PIN_LIMIT: usize = 12;
     #[derive(Debug, Default)]
     pub struct Pins {
@@ -310,6 +439,7 @@ mod model {
         Backspace,
         C,
         D,
+        F,
         L,
         F5,
         Other,
@@ -360,7 +490,7 @@ mod model {
         }
         if m.control {
             return match (focus, key) {
-                (_, Key::L) => Some(Shortcut::FocusFilter),
+                (_, Key::L | Key::F) => Some(Shortcut::FocusFilter),
                 (Focus::List, Key::C) if m.shift => Some(Shortcut::CopyName),
                 (Focus::List, Key::C) => Some(Shortcut::CopyPath),
                 _ => None,
@@ -573,6 +703,10 @@ mod model {
                 ..Default::default()
             };
             let plain = Modifiers::default();
+            assert_eq!(
+                shortcut(Focus::List, Key::F, ctrl),
+                Some(Shortcut::FocusFilter)
+            );
             for f in [
                 Focus::Root,
                 Focus::List,
@@ -673,6 +807,104 @@ mod model {
                 }),
                 "↓ New"
             );
+        }
+
+        #[test]
+        fn cli_favorites_explicit() {
+            let call = |args: &[&str]| parse_cli(args.iter().map(|s| OsString::from(*s)));
+            let none = call(&[]).unwrap();
+            assert!(none.start.is_none() && none.favorites.is_none());
+            assert_eq!(
+                call(&["folder"]).unwrap().start,
+                Some(std::path::PathBuf::from("folder"))
+            );
+            assert!(call(&["--favorites"]).is_err());
+            assert!(call(&["--unknown"]).is_err());
+            assert!(call(&["folder", "--favorites", "x.toml"]).is_err());
+            #[cfg(feature = "favorites-config")]
+            {
+                let a = call(&["--favorites", "x.toml", "folder"]).unwrap();
+                assert_eq!(a.favorites, Some("x.toml".into()));
+                assert_eq!(a.start, Some("folder".into()));
+                assert!(call(&["--favorites", "x.toml", "--favorites", "y.toml"]).is_err());
+            }
+            #[cfg(not(feature = "favorites-config"))]
+            assert!(call(&["--favorites", "x.toml"])
+                .unwrap_err()
+                .contains("omits"));
+        }
+        #[test]
+        fn saved_session_mapping() {
+            let saved = SavedFavorite {
+                path: "saved".into(),
+                label: None,
+            };
+            assert_eq!(saved.path, std::path::PathBuf::from("saved"));
+            assert!(saved.label.is_none());
+            assert_eq!(pin_row(0, 2, 1), Some(PinRow::Saved(0)));
+            assert_eq!(pin_row(1, 2, 1), Some(PinRow::Saved(1)));
+            assert_eq!(pin_row(2, 2, 1), Some(PinRow::Session(0)));
+            assert_eq!(pin_row(0, 0, 1), Some(PinRow::Session(0)));
+            assert_eq!(pin_row(3, 2, 1), None);
+            assert_eq!(pin_row(usize::MAX, 2, 1), None);
+        }
+        #[cfg(feature = "favorites-config")]
+        #[test]
+        fn strict_saved_toml() {
+            let valid = r#"
+[[favorites]]
+path = 'c:/Users/You/Documents'
+label = "Tài liệu"
+[[favorites]]
+path = 'C:\Users\You\Documents\'
+label = "Duplicate ignored"
+[[favorites]]
+path = 'D:\'
+"#;
+            let saved = parse_saved_favorites(valid).unwrap();
+            assert_eq!(saved.len(), 2);
+            assert_eq!(
+                saved[0].path,
+                std::path::PathBuf::from(r"C:\Users\You\Documents")
+            );
+            assert_eq!(saved[0].label.as_deref(), Some("Tài liệu"));
+            assert_eq!(saved[1].path, std::path::PathBuf::from(r"D:\"));
+            assert!(parse_saved_favorites("favorites=[]").unwrap().is_empty());
+            assert!(parse_saved_favorites("[[favorites]]\npath='C:/foo'\ncommand='x'").is_err());
+            assert!(parse_saved_favorites("[[favorites]]\npath='C:/foo'\nlabel=''").is_err());
+            assert!(
+                parse_saved_favorites("[[favorites]]\npath='C:/foo'\nlabel='a\u{202e}b'").is_err()
+            );
+            assert!(parse_saved_favorites(&" ".repeat(FAVORITES_CONFIG_CAP + 1)).is_err());
+            let too_many = "[[favorites]]\npath='C:/foo'\n".repeat(SAVED_LIMIT + 1);
+            assert!(parse_saved_favorites(&too_many).is_err());
+        }
+        #[cfg(feature = "favorites-config")]
+        #[test]
+        fn strict_local_shape() {
+            for path in [
+                r"\\server\share",
+                r"\\?\C:\foo",
+                r"C:foo",
+                r"\foo",
+                r"C:\..\foo",
+                r"C:\foo:stream",
+                r"C:\CON",
+                r"C:\a\\b",
+                r"C:\\",
+                r"C:\a.",
+                r"C:\a ",
+                "C:\\a\u{202e}b",
+                "C:\\folder\u{0000}x",
+                "relative",
+            ] {
+                assert!(local_favorite_shape(path).is_none(), "{path:?}");
+            }
+            assert_eq!(
+                local_favorite_shape("c:/Tài liệu/"),
+                Some(r"C:\Tài liệu".into())
+            );
+            assert_eq!(local_favorite_shape(r"C:\"), Some(r"C:\".into()));
         }
     }
 }
