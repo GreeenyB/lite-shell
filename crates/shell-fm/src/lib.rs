@@ -17,13 +17,40 @@ mod model {
     pub struct Entry {
         pub name: OsString,
         pub kind: Kind,
+        pub size: Option<u64>,
+        pub modified: Option<std::time::SystemTime>,
+        folded: String,
+    }
+    impl Entry {
+        pub fn new(
+            name: OsString,
+            kind: Kind,
+            size: Option<u64>,
+            modified: Option<std::time::SystemTime>,
+        ) -> Self {
+            let folded = label(&name).to_lowercase();
+            Self {
+                name,
+                kind,
+                size,
+                modified,
+                folded,
+            }
+        }
     }
     pub fn label(s: &OsStr) -> String {
         // Preserve actual OsString separately so no operation uses a lossy display name.
         s.to_string_lossy().chars().map(|c|if c.is_control()||matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'){'�'}else{c}).collect()
     }
     pub fn ordinary(s: &OsStr) -> bool {
-        let s = s.to_string_lossy();
+        let Some(s) = s.to_str() else {
+            return false;
+        };
+        // Reject invisible/bidi overrides in actionable paths. Display-only entries
+        // can still be listed and copied, without opening or navigation.
+        if label(s.as_ref()) != s {
+            return false;
+        }
         if s.is_empty()
             || s.ends_with(['.', ' '])
             || s.chars()
@@ -71,9 +98,152 @@ mod model {
         entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| q.is_empty() || label(&e.name).to_lowercase().contains(&q))
+            .filter(|(_, e)| q.is_empty() || e.folded.contains(&q))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    pub const HISTORY_LIMIT: usize = 32;
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Travel {
+        Back,
+        Forward,
+    }
+    #[derive(Default, Debug)]
+    pub struct History {
+        back: std::collections::VecDeque<std::path::PathBuf>,
+        forward: std::collections::VecDeque<std::path::PathBuf>,
+    }
+    impl History {
+        fn push(q: &mut std::collections::VecDeque<std::path::PathBuf>, p: std::path::PathBuf) {
+            if q.len() >= HISTORY_LIMIT {
+                q.pop_front();
+            }
+            q.push_back(p);
+        }
+        pub fn visit(&mut self, current: &std::path::Path, next: &std::path::Path) {
+            if !current.as_os_str().is_empty() && current != next {
+                Self::push(&mut self.back, current.to_owned());
+                self.forward.clear();
+            }
+        }
+        // Inspect before reading disk; commit only after a successful directory load.
+        pub fn peek(&self, d: Travel) -> Option<&std::path::Path> {
+            match d {
+                Travel::Back => self.back.back(),
+                Travel::Forward => self.forward.back(),
+            }
+            .map(|p| p.as_path())
+        }
+        pub fn commit(&mut self, d: Travel, current: std::path::PathBuf) {
+            let (from, to) = match d {
+                Travel::Back => (&mut self.back, &mut self.forward),
+                Travel::Forward => (&mut self.forward, &mut self.back),
+            };
+            if from.pop_back().is_some() {
+                Self::push(to, current);
+            }
+        }
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub enum SortKey {
+        #[default]
+        Name,
+        Size,
+        Modified,
+    }
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct Sort {
+        pub key: SortKey,
+        pub descending: bool,
+    }
+    pub fn order(entries: &mut [Entry], sort: Sort) {
+        // Directories first, blocked entries last, regardless of direction. Unknown
+        // sizes/times always last within the same kind. Deterministic name tiebreaks.
+        entries.sort_unstable_by(|a, b| {
+            let primary = match sort.key {
+                SortKey::Name => directional(name_order(a, b), sort.descending),
+                SortKey::Size => optional_order(a.size, b.size, sort.descending),
+                SortKey::Modified => optional_order(a.modified, b.modified, sort.descending),
+            };
+            a.kind
+                .cmp(&b.kind)
+                .then(primary)
+                .then_with(|| name_order(a, b))
+        });
+    }
+    fn name_order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+        a.folded.cmp(&b.folded).then_with(|| a.name.cmp(&b.name))
+    }
+    fn directional(c: std::cmp::Ordering, descending: bool) -> std::cmp::Ordering {
+        if descending {
+            c.reverse()
+        } else {
+            c
+        }
+    }
+    fn optional_order<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        match (a, b) {
+            (Some(a), Some(b)) => directional(a.cmp(&b), desc),
+            (Some(_), None) => Less,
+            (None, Some(_)) => Greater,
+            (None, None) => Equal,
+        }
+    }
+    pub fn size_text(n: u64) -> String {
+        if n < 1024 {
+            return format!("{n} B");
+        }
+        let units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+        let mut divisor = 1024u64;
+        for unit in units {
+            if n / divisor < 1024 || divisor >= 1 << 60 {
+                // Integer rounding; do not overflow even for u64::MAX.
+                let whole = n / divisor;
+                let frac = ((n % divisor) as u128 * 10 + (divisor / 2) as u128) / divisor as u128;
+                if frac == 10 {
+                    return format!("{}.0 {unit}", whole + 1);
+                }
+                return format!("{whole}.{frac} {unit}");
+            }
+            divisor *= 1024;
+        }
+        unreachable!("u64 fits at EiB")
+    }
+    pub fn modified_text(t: Option<std::time::SystemTime>) -> String {
+        // UTC, deliberately independent of locale and daylight-saving transitions.
+        let Some(n) = t
+            .and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|x| x.as_secs())
+        else {
+            return "--".into();
+        };
+        let days = n / 86400;
+        if days > 2_932_896 {
+            return "--".into();
+        }
+        let z = days as i64 + 719468;
+        let era = z / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = y + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+            (n % 86400) / 3600,
+            (n % 3600) / 60
+        )
+    }
+    pub fn bytes_in_view(entries: &[Entry], indices: &[usize]) -> u64 {
+        indices
+            .iter()
+            .filter_map(|i| entries.get(*i).and_then(|e| e.size))
+            .fold(0u64, u64::saturating_add)
     }
     #[cfg(test)]
     mod tests {
@@ -108,6 +278,7 @@ mod model {
                 "COM1.txt",
                 "LPT³.txt",
                 "NUL .txt",
+                "a\u{202e}txt",
                 "CONOUT$",
                 r"a\b",
                 "a/b",
@@ -126,18 +297,9 @@ mod model {
         #[test]
         fn search_literal() {
             let e = vec![
-                Entry {
-                    name: "ẢNH.PNG".into(),
-                    kind: Kind::File,
-                },
-                Entry {
-                    name: "docs".into(),
-                    kind: Kind::Dir,
-                },
-                Entry {
-                    name: "other".into(),
-                    kind: Kind::Blocked,
-                },
+                Entry::new("ẢNH.PNG".into(), Kind::File, None, None),
+                Entry::new("docs".into(), Kind::Dir, None, None),
+                Entry::new("other".into(), Kind::Blocked, None, None),
             ];
             assert_eq!(matches(&e, "ảnh"), vec![0]);
             assert_eq!(matches(&e, "DOC"), vec![1]);
@@ -145,6 +307,103 @@ mod model {
             assert_eq!(matches(&e, ""), vec![0, 1, 2]);
             assert_eq!(e[1].kind, Kind::Dir);
             assert_eq!(LIMIT, 4096);
+        }
+
+        #[test]
+        fn history_back_forward_branch_cap() {
+            use std::path::{Path, PathBuf};
+            let mut h = History::default();
+            for n in 0..45 {
+                h.visit(Path::new(&format!("{n}")), Path::new(&format!("{}", n + 1)));
+            }
+            assert_eq!(h.back.len(), HISTORY_LIMIT);
+            assert_eq!(h.peek(Travel::Back), Some(Path::new("44")));
+            // Failing to load a target leaves both sides unchanged.
+            assert_eq!(h.peek(Travel::Back), Some(Path::new("44")));
+            h.commit(Travel::Back, PathBuf::from("45"));
+            assert_eq!(h.peek(Travel::Forward), Some(Path::new("45")));
+            h.commit(Travel::Forward, PathBuf::from("44"));
+            h.commit(Travel::Back, PathBuf::from("45"));
+            h.visit(Path::new("44"), Path::new("new"));
+            assert_eq!(h.peek(Travel::Forward), None);
+        }
+        #[test]
+        fn size_and_time_sort_stable_groups() {
+            use std::time::{Duration, UNIX_EPOCH};
+            let t = UNIX_EPOCH;
+            let mut e = vec![
+                Entry::new("b.txt".into(), Kind::File, Some(10), Some(t)),
+                Entry::new(
+                    "a.txt".into(),
+                    Kind::File,
+                    Some(20),
+                    Some(t + Duration::from_secs(1)),
+                ),
+                Entry::new("zdir".into(), Kind::Dir, None, None),
+                Entry::new("unknown".into(), Kind::File, None, None),
+                Entry::new("blocked".into(), Kind::Blocked, None, None),
+            ];
+            for key in [SortKey::Size, SortKey::Modified] {
+                order(
+                    &mut e,
+                    Sort {
+                        key,
+                        descending: true,
+                    },
+                );
+                assert_eq!(
+                    e.iter()
+                        .map(|x| x.name.to_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    ["zdir", "a.txt", "b.txt", "unknown", "blocked"]
+                );
+                order(
+                    &mut e,
+                    Sort {
+                        key,
+                        descending: false,
+                    },
+                );
+                assert_eq!(
+                    e.iter()
+                        .map(|x| x.name.to_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    ["zdir", "b.txt", "a.txt", "unknown", "blocked"]
+                );
+            }
+            order(
+                &mut e,
+                Sort {
+                    key: SortKey::Name,
+                    descending: false,
+                },
+            );
+            assert_eq!(e[1].name, "a.txt");
+            assert_eq!(bytes_in_view(&e, &[1, 2, 3]), 30);
+        }
+        #[test]
+        fn dates_utc() {
+            use std::time::{Duration, UNIX_EPOCH};
+            assert_eq!(modified_text(Some(UNIX_EPOCH)), "1970-01-01 00:00");
+            assert_eq!(
+                modified_text(Some(UNIX_EPOCH + Duration::from_secs(951782400))),
+                "2000-02-29 00:00"
+            );
+            assert_eq!(
+                modified_text(Some(
+                    UNIX_EPOCH + Duration::from_secs(946684800 + 13 * 3600 + 51 * 60)
+                )),
+                "2000-01-01 13:51"
+            );
+            assert_eq!(modified_text(None), "--");
+        }
+        #[test]
+        fn concise_sizes() {
+            assert_eq!(size_text(0), "0 B");
+            assert_eq!(size_text(1023), "1023 B");
+            assert_eq!(size_text(1536), "1.5 KiB");
+            assert_eq!(size_text(1048576), "1.0 MiB");
+            assert_eq!(size_text(u64::MAX), "16.0 EiB");
         }
     }
 }

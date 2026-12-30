@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.1.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.2.0\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporarily hide Explorer taskbars; independent recovery guard\n  --restore            ask the running session to restore Explorer\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -180,6 +180,8 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     &instance,
                     cfg.theme,
                     cfg.hide_secondary,
+                    cfg.edge,
+                    &cfg.pins,
                 )?;
                 Ok(())
             }

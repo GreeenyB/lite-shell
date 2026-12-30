@@ -5,14 +5,17 @@ use std::{
     env,
     ffi::OsStr,
     fs, io,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
     path::{Component, Path, PathBuf, Prefix},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT},
+    Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_REPARSE_POINT},
     System::{
         Com::*, DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*,
         Threading::CreateMutexW,
@@ -27,6 +30,14 @@ const OPEN: usize = 102;
 const COPY: usize = 103;
 const SEARCH: usize = 104;
 const LIST: usize = 105;
+const ADDRESS: usize = 106;
+const BACK: usize = 108;
+const FORWARD: usize = 109;
+const DRIVE: usize = 110;
+const GO: usize = 111;
+const SORT: usize = 112;
+const DIRECTION: usize = 113;
+const MAX_PATH_CHARS: usize = 32767;
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
@@ -46,7 +57,67 @@ pub fn show_error(s: &str) {
         );
     }
 }
+
+fn root_name(d: u8) -> PathBuf {
+    PathBuf::from(format!("{}:\\", char::from(d)))
+}
+fn local_drives() -> Vec<PathBuf> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26)
+        .filter(|i| mask & (1u32 << i) != 0)
+        .map(|i| root_name(b'A' + i))
+        .filter(|p| {
+            matches!(
+                unsafe { GetDriveTypeW(wide(p.as_os_str()).as_ptr()) },
+                2 | 3 | 6
+            )
+        })
+        .collect()
+}
+fn read_text(h: HWND, max: usize) -> io::Result<std::ffi::OsString> {
+    let n = unsafe { GetWindowTextLengthW(h) } as usize;
+    if n > max {
+        return Err(err("Input is too long."));
+    }
+    let mut b = vec![0u16; n + 1];
+    let got = unsafe { GetWindowTextW(h, b.as_mut_ptr(), b.len() as i32) };
+    if got < 0 || got as usize != n {
+        return Err(err("Input changed while reading."));
+    }
+    Ok(std::ffi::OsString::from_wide(&b[..n]))
+}
+fn resolve_path(base: &Path, p: PathBuf) -> io::Result<PathBuf> {
+    if p.is_absolute() {
+        return Ok(p);
+    }
+    if p.as_os_str().is_empty()
+        || !p.components().all(|c| {
+            matches!(c, Component::CurDir) || matches!(c,Component::Normal(n) if ordinary(n))
+        })
+    {
+        return Err(err(
+            "Use an absolute local path or a normal relative directory.",
+        ));
+    }
+    Ok(base.join(p))
+}
+fn fill_combo(h: HWND, items: &[String]) -> io::Result<()> {
+    unsafe {
+        SendMessageW(h, CB_RESETCONTENT, 0, 0);
+        for value in items {
+            let s = w(value);
+            if SendMessageW(h, CB_ADDSTRING, 0, s.as_ptr() as isize) < 0 {
+                return Err(err("Unable to populate selector."));
+            }
+        }
+    }
+    Ok(())
+}
 fn guard_local(path: &Path) -> io::Result<fs::Metadata> {
+    if path.as_os_str().encode_wide().count() > MAX_PATH_CHARS {
+        return Err(err("Path exceeds the supported UTF-16 length."));
+    }
+
     let mut parts = path.components();
     let drive = match parts.next() {
         Some(Component::Prefix(p)) => match p.kind() {
@@ -103,19 +174,20 @@ fn list_dir(path: &Path) -> io::Result<(Vec<Entry>, bool, usize)> {
             continue;
         };
         let name = e.file_name();
-        let kind = if !ordinary(&name) {
-            Kind::Blocked
+        let (kind, size, modified) = if !ordinary(&name) {
+            (Kind::Blocked, None, None)
         } else {
             match e.metadata() {
-                Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => Kind::Blocked,
-                Ok(m) if m.is_dir() => Kind::Dir,
-                Ok(m) if m.is_file() => Kind::File,
-                _ => Kind::Blocked,
+                Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+                    (Kind::Blocked, None, None)
+                }
+                Ok(m) if m.is_dir() => (Kind::Dir, None, m.modified().ok()),
+                Ok(m) if m.is_file() => (Kind::File, Some(m.len()), m.modified().ok()),
+                _ => (Kind::Blocked, None, None),
             }
         };
-        result.push(Entry { name, kind });
+        result.push(Entry::new(name, kind, size, modified));
     }
-    result.sort_unstable_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
     Ok((result, capped, skipped))
 }
 fn copy_path(owner: HWND, p: &Path) -> io::Result<()> {
@@ -250,6 +322,16 @@ struct Ui {
     list: HWND,
     path: HWND,
     status: HWND,
+    back: HWND,
+    forward: HWND,
+    drive: HWND,
+    go: HWND,
+    sortbox: HWND,
+    direction: HWND,
+    heading: HWND,
+    drives: Vec<PathBuf>,
+    history: History,
+    sort: Sort,
     cwd: PathBuf,
     entries: Vec<Entry>,
     visible: Vec<usize>,
@@ -257,6 +339,8 @@ struct Ui {
     skipped: usize,
     font: HFONT,
     font_dpi: u32,
+    small: bool,
+    list_error: bool,
 }
 impl Drop for Ui {
     fn drop(&mut self) {
@@ -275,14 +359,21 @@ impl Drop for Ui {
     }
 }
 impl Ui {
-    fn controls(&self) -> [HWND; 7] {
+    fn controls(&self) -> [HWND; 14] {
         [
+            self.back,
+            self.forward,
             self.up,
+            self.drive,
+            self.path,
+            self.go,
             self.open,
             self.copy,
+            self.sortbox,
+            self.direction,
             self.search,
+            self.heading,
             self.list,
-            self.path,
             self.status,
         ]
     }
@@ -331,55 +422,109 @@ impl Ui {
             let put = |h, x, y, w: i32, hh: i32| {
                 MoveWindow(h, x, y, w.max(1), hh.max(1), 1);
             };
-            put(self.path, u(10), u(6), (width - u(20)).max(1), u(22));
-            put(self.up, u(8), u(32), u(55), u(27));
-            put(self.open, u(68), u(32), u(60), u(27));
-            put(self.copy, u(133), u(32), u(82), u(27));
-            put(self.search, u(221), u(32), width - u(229), u(27));
-            put(self.list, u(8), u(67), width - u(16), height - u(101));
-            put(self.status, u(10), height - u(28), width - u(20), u(24));
+            let too_small = width < u(550) || height < u(220);
+            if too_small != self.small {
+                self.small = too_small;
+                for h in self.controls() {
+                    if h != self.status {
+                        ShowWindow(h, if too_small { SW_HIDE } else { SW_SHOWNA });
+                    }
+                }
+            }
+            if too_small {
+                put(self.status, u(8), u(8), width - u(16), height - u(16));
+                self.message("Enlarge this window to display the file browser.");
+                return;
+            }
+            self.status(self.list_error);
+            put(self.back, u(8), u(8), u(57), u(27));
+            put(self.forward, u(70), u(8), u(69), u(27));
+            put(self.up, u(144), u(8), u(47), u(27));
+            put(self.drive, u(196), u(8), u(66), u(220));
+            put(self.path, u(267), u(8), width - u(332), u(27));
+            put(self.go, width - u(60), u(8), u(52), u(27));
+            put(self.open, u(8), u(42), u(58), u(27));
+            put(self.copy, u(71), u(42), u(81), u(27));
+            put(self.sortbox, u(157), u(42), u(121), u(145));
+            put(self.direction, u(283), u(42), u(59), u(27));
+            put(self.search, u(347), u(42), width - u(355), u(27));
+            put(self.heading, u(12), u(77), width - u(24), u(19));
+            put(self.list, u(8), u(96), width - u(16), height - u(130));
+            put(self.status, u(10), height - u(29), width - u(20), u(25));
+            // Tab stops are in dialog units; leave room for a 16-char UTC date.
+            let stops = [72i32, 180i32];
+            SendMessageW(
+                self.list,
+                LB_SETTABSTOPS,
+                stops.len(),
+                stops.as_ptr() as isize,
+            );
+            SendMessageW(self.list, LB_SETHORIZONTALEXTENT, u(2200) as usize, 0);
         }
     }
     fn message(&self, s: &str) {
         unsafe {
-            SetWindowTextW(self.status, w(s).as_ptr());
+            let message = if self.small {
+                "Enlarge this window to display the file browser."
+            } else {
+                s
+            };
+            SetWindowTextW(self.status, w(message).as_ptr());
         }
     }
-    fn refresh(&mut self) {
-        let mut b = [0u16; 257];
-        let len = unsafe { GetWindowTextW(self.search, b.as_mut_ptr(), b.len() as i32) };
-        let q = String::from_utf16_lossy(&b[..len.max(0) as usize]);
-        let filtered = matches(&self.entries, &q);
-        self.visible.clear();
-        let mut allocation_error = false;
-        // Controls copy each input string synchronously. No backing model pointer is given to Win32.
+    fn set_history_buttons(&self) {
         unsafe {
-            SendMessageW(self.list, WM_SETREDRAW, 0, 0);
-            SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
-            for i in filtered {
-                let e = &self.entries[i];
-                let tag = match e.kind {
-                    Kind::Dir => "[DIR] ",
-                    Kind::File => "          ",
-                    Kind::Blocked => "[skip] ",
-                };
-                let s = w(&format!("{tag}{}", label(&e.name)));
-                if SendMessageW(self.list, LB_ADDSTRING, 0, s.as_ptr() as isize) < 0 {
-                    allocation_error = true;
-                    break;
-                }
-                self.visible.push(i);
-            }
-            if !self.visible.is_empty() {
-                SendMessageW(self.list, LB_SETCURSEL, 0, 0);
-            }
-            SendMessageW(self.list, WM_SETREDRAW, 1, 0);
-            InvalidateRect(self.list, null(), 1);
-            SetWindowTextW(self.path, w(&label(self.cwd.as_os_str())).as_ptr());
+            EnableWindow(
+                self.back,
+                i32::from(self.history.peek(Travel::Back).is_some()),
+            );
+            EnableWindow(
+                self.forward,
+                i32::from(self.history.peek(Travel::Forward).is_some()),
+            );
+            EnableWindow(self.up, i32::from(self.cwd.parent().is_some()));
         }
+    }
+    fn sync_drive(&self) {
+        let root = self.cwd.components().next().and_then(|c| match c {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(d) => Some(root_name(d)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let index = root.and_then(|p| self.drives.iter().position(|d| d == &p));
+        unsafe {
+            SendMessageW(self.drive, CB_SETCURSEL, index.unwrap_or(usize::MAX), 0);
+        }
+    }
+    fn reload_drives(&mut self) -> io::Result<()> {
+        let drives = local_drives();
+        let names: Vec<_> = drives
+            .iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
+        self.drives.clear();
+        fill_combo(self.drive, &names)?;
+        self.drives = drives;
+        self.sync_drive();
+        Ok(())
+    }
+    fn status(&self, allocation_error: bool) {
+        let n = self.visible.len();
+        let bytes = size_text(bytes_in_view(&self.entries, &self.visible));
+        let selected = self
+            .selected()
+            .ok()
+            .map(|(p, _)| p.file_name().map(label).unwrap_or_default())
+            .unwrap_or_default();
+        let selected = if selected.is_empty() {
+            String::new()
+        } else {
+            format!(" | {}", selected.chars().take(32).collect::<String>())
+        };
         self.message(&format!(
-            "{} / {} entries{}{}{}",
-            self.visible.len(),
+            "{n} / {} entries | known file size: {bytes}{}{}{}{}",
             self.entries.len(),
             if self.capped {
                 " | first 4096 only"
@@ -387,7 +532,7 @@ impl Ui {
                 ""
             },
             if self.skipped > 0 {
-                " | some entries unavailable"
+                " | unavailable entries"
             } else {
                 ""
             },
@@ -395,20 +540,111 @@ impl Ui {
                 " | list control full"
             } else {
                 ""
-            }
+            },
+            selected
         ));
     }
-    fn enter(&mut self, next: PathBuf) -> io::Result<()> {
-        let (entries, capped, skipped) = list_dir(&next)?;
+    fn refresh(&mut self) {
+        let q = read_text(self.search, 256).unwrap_or_default();
+        let q = q.to_string_lossy();
+        let filtered = matches(&self.entries, &q);
+        self.visible.clear();
+        let mut allocation_error = false;
+        // Controls copy each string. Reset selection on changes: never let an
+        // old row number silently point at a different file after sort/filter.
+        unsafe {
+            SendMessageW(self.list, WM_SETREDRAW, 0, 0);
+            SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
+            for i in filtered {
+                let e = &self.entries[i];
+                let tag = match e.kind {
+                    Kind::Dir => "[DIR] ",
+                    Kind::File => "",
+                    Kind::Blocked => "[skip] ",
+                };
+                let size = e.size.map(size_text).unwrap_or_else(|| "--".into());
+                let date = modified_text(e.modified);
+                let row = w(&format!("{size}	{date}	{tag}{}", label(&e.name)));
+                if SendMessageW(self.list, LB_ADDSTRING, 0, row.as_ptr() as isize) < 0 {
+                    allocation_error = true;
+                    break;
+                }
+                self.visible.push(i);
+            }
+            SendMessageW(self.list, LB_SETCURSEL, usize::MAX, 0);
+            SendMessageW(self.list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(self.list, null(), 1);
+        }
+        self.list_error = allocation_error;
+        self.status(allocation_error);
+    }
+    fn update_dir(&mut self, next: PathBuf, travel: Option<Travel>) -> io::Result<()> {
+        // Until read succeeds, neither current folder nor history is changed.
+        let (mut entries, capped, skipped) = list_dir(&next)?;
+        order(&mut entries, self.sort);
+        if let Some(d) = travel {
+            self.history.commit(d, self.cwd.clone());
+        } else {
+            self.history.visit(&self.cwd, &next);
+        }
         self.cwd = next;
         self.entries = entries;
         self.capped = capped;
         self.skipped = skipped;
         unsafe {
             SetWindowTextW(self.search, w("").as_ptr());
+            SetWindowTextW(self.path, wide(self.cwd.as_os_str()).as_ptr());
         }
+        self.set_history_buttons();
+        self.sync_drive();
         self.refresh();
         Ok(())
+    }
+    fn enter(&mut self, next: PathBuf) -> io::Result<()> {
+        self.update_dir(next, None)
+    }
+    fn travel(&mut self, d: Travel) -> io::Result<()> {
+        if let Some(p) = self.history.peek(d) {
+            self.update_dir(p.to_owned(), Some(d))?;
+        }
+        Ok(())
+    }
+    fn go_address(&mut self) -> io::Result<()> {
+        let raw = read_text(self.path, MAX_PATH_CHARS)?;
+        let next = resolve_path(&self.cwd, PathBuf::from(raw))?;
+        self.enter(next)?;
+        unsafe {
+            SetFocus(self.list);
+        }
+        Ok(())
+    }
+    fn select_drive(&mut self) -> io::Result<()> {
+        let i = unsafe { SendMessageW(self.drive, CB_GETCURSEL, 0, 0) };
+        if let Some(d) = usize::try_from(i).ok().and_then(|i| self.drives.get(i)) {
+            if let Err(e) = self.enter(d.clone()) {
+                self.sync_drive();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    fn resort(&mut self) {
+        order(&mut self.entries, self.sort);
+        unsafe {
+            SetWindowTextW(
+                self.direction,
+                w(if self.sort.descending { "Desc" } else { "Asc" }).as_ptr(),
+            );
+        }
+        self.refresh();
+    }
+    fn select_sort(&mut self) {
+        self.sort.key = match unsafe { SendMessageW(self.sortbox, CB_GETCURSEL, 0, 0) } {
+            1 => SortKey::Size,
+            2 => SortKey::Modified,
+            _ => SortKey::Name,
+        };
+        self.resort();
     }
     fn selected(&self) -> io::Result<(PathBuf, Kind)> {
         let idx = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
@@ -462,6 +698,19 @@ impl Ui {
         let n = (wp >> 16) & 0xffff;
         let h = lp as HWND;
         match id {
+            BACK if h == self.back && n == 0 => self.travel(Travel::Back),
+            FORWARD if h == self.forward && n == 0 => self.travel(Travel::Forward),
+            GO if h == self.go && n == 0 => self.go_address(),
+            DRIVE if h == self.drive && n == CBN_SELENDOK as usize => self.select_drive(),
+            SORT if h == self.sortbox && n == CBN_SELENDOK as usize => {
+                self.select_sort();
+                Ok(())
+            }
+            DIRECTION if h == self.direction && n == 0 => {
+                self.sort.descending = !self.sort.descending;
+                self.resort();
+                Ok(())
+            }
             UP if h == self.up && n == 0 => self.up(),
             OPEN if h == self.open && n == 0 => self.activate(),
             COPY if h == self.copy && n == 0 => self.copy(),
@@ -470,6 +719,10 @@ impl Ui {
                 Ok(())
             }
             LIST if h == self.list && n == LBN_DBLCLK as usize => self.activate(),
+            LIST if h == self.list && n == LBN_SELCHANGE as usize => {
+                self.status(self.list_error);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -497,23 +750,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     let first = match start {
-        Some(p) => {
-            if p.is_absolute() {
-                p
-            } else {
-                if p.as_os_str().is_empty()
-                    || !p.components().all(|c| {
-                        matches!(c, Component::CurDir)
-                            || matches!(c,Component::Normal(n) if ordinary(n))
-                    })
-                {
-                    return Err(err(
-                        "Use a normal relative path or an absolute local drive-letter path.",
-                    ));
-                }
-                env::current_dir()?.join(p)
-            }
-        }
+        Some(p) => resolve_path(&env::current_dir()?, p)?,
         None => [
             env::var_os("USERPROFILE").map(PathBuf::from),
             env::current_dir().ok(),
@@ -521,6 +758,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         ]
         .into_iter()
         .flatten()
+        .chain(local_drives())
         .find(|p| guard_local(p).is_ok_and(|m| m.is_dir()))
         .ok_or_else(|| err("No accessible local initial directory."))?,
     };
@@ -553,6 +791,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
     if unsafe { RegisterClassW(&wc) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    let dpi = unsafe { GetDpiForSystem() }.clamp(96, 384) as i32;
     let root = unsafe {
         CreateWindowExW(
             WS_EX_CONTROLPARENT,
@@ -561,8 +800,8 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            760,
-            490,
+            920 * dpi / 96,
+            560 * dpi / 96,
             null_mut(),
             null_mut(),
             instance,
@@ -575,6 +814,40 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
     let _window = Window(root);
     let mut ui = Ui {
         root,
+        back: child(root, "BUTTON", "Back", BACK, WS_TABSTOP, 0, instance)?,
+        forward: child(root, "BUTTON", "Forward", FORWARD, WS_TABSTOP, 0, instance)?,
+        drive: child(
+            root,
+            "COMBOBOX",
+            "",
+            DRIVE,
+            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+            0,
+            instance,
+        )?,
+        go: child(root, "BUTTON", "Go", GO, WS_TABSTOP, 0, instance)?,
+        sortbox: child(
+            root,
+            "COMBOBOX",
+            "",
+            SORT,
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+            0,
+            instance,
+        )?,
+        direction: child(root, "BUTTON", "Asc", DIRECTION, WS_TABSTOP, 0, instance)?,
+        heading: child(
+            root,
+            "STATIC",
+            "Size   /   Modified (UTC)   /   Name",
+            114,
+            0x80,
+            0,
+            instance,
+        )?,
+        drives: Vec::new(),
+        history: History::default(),
+        sort: Sort::default(),
         up: child(root, "BUTTON", "Up", UP, WS_TABSTOP, 0, instance)?,
         open: child(root, "BUTTON", "Open", OPEN, WS_TABSTOP, 0, instance)?,
         copy: child(root, "BUTTON", "Copy path", COPY, WS_TABSTOP, 0, instance)?,
@@ -592,11 +865,24 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             "LISTBOX",
             "",
             LIST,
-            WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
+            WS_TABSTOP
+                | WS_VSCROLL
+                | WS_HSCROLL
+                | LBS_NOTIFY as u32
+                | LBS_NOINTEGRALHEIGHT as u32
+                | LBS_USETABSTOPS as u32,
             WS_EX_CLIENTEDGE,
             instance,
         )?,
-        path: child(root, "STATIC", "", 106, 0x80, 0, instance)?,
+        path: child(
+            root,
+            "EDIT",
+            "",
+            ADDRESS,
+            WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WS_EX_CLIENTEDGE,
+            instance,
+        )?,
         status: child(root, "STATIC", "", 107, 0x80, 0, instance)?,
         cwd: PathBuf::new(),
         entries: Vec::new(),
@@ -605,8 +891,16 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
         skipped: 0,
         font: null_mut(),
         font_dpi: 0,
+        small: false,
+        list_error: false,
     };
+    fill_combo(
+        ui.sortbox,
+        &["Name".into(), "Size".into(), "Modified".into()],
+    )?;
     unsafe {
+        SendMessageW(ui.sortbox, CB_SETCURSEL, 0, 0);
+        SendMessageW(ui.path, 0x00c5, MAX_PATH_CHARS, 0);
         SendMessageW(ui.search, 0x00c5, 256, 0);
         SendMessageW(
             ui.search,
@@ -615,6 +909,7 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             w("Filter this folder (Ctrl+L)").as_ptr() as isize,
         );
     }
+    ui.reload_drives()?;
     ui.enter(first)?;
     ui.layout();
     unsafe {
@@ -640,26 +935,53 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
             }
             continue;
         }
-        if m.message == WM_KEYDOWN {
+        if m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN {
             let key = m.wParam as u16;
             let focus = unsafe { GetFocus() };
             let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-            if key == VK_TAB {
-                let group = [ui.list, ui.up, ui.open, ui.copy, ui.search];
-                let i = group.iter().position(|x| *x == focus).unwrap_or(0);
-                let d = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
+            let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+            if !ui.small && m.message == WM_KEYDOWN && key == VK_TAB {
+                let group = [
+                    ui.back,
+                    ui.forward,
+                    ui.up,
+                    ui.drive,
+                    ui.path,
+                    ui.go,
+                    ui.open,
+                    ui.copy,
+                    ui.sortbox,
+                    ui.direction,
+                    ui.search,
+                    ui.list,
+                ];
+                let mut i = group.iter().position(|h| *h == focus).unwrap_or(0);
+                let step = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
                     group.len() - 1
                 } else {
                     1
                 };
-                unsafe {
-                    SetFocus(group[(i + d) % group.len()]);
+                for _ in 0..group.len() {
+                    i = (i + step) % group.len();
+                    if unsafe { IsWindowEnabled(group[i]) } != 0 {
+                        unsafe {
+                            SetFocus(group[i]);
+                        }
+                        break;
+                    }
                 }
                 continue;
             }
-            if ctrl && key == 0x4c {
+            if !ui.small && ctrl && key == 0x4c {
                 unsafe {
                     SetFocus(ui.search);
+                }
+                continue;
+            }
+            if !ui.small && alt && key == 0x44 {
+                unsafe {
+                    SetFocus(ui.path);
+                    SendMessageW(ui.path, 0x00b1, 0, -1);
                 }
                 continue;
             }
@@ -669,14 +991,22 @@ pub fn run(start: Option<PathBuf>) -> io::Result<()> {
                 }
                 continue;
             }
-            let r = if focus == ui.list && key == VK_RETURN {
+            let r = if alt && key == VK_LEFT {
+                Some(ui.travel(Travel::Back))
+            } else if alt && key == VK_RIGHT {
+                Some(ui.travel(Travel::Forward))
+            } else if alt && key == VK_UP {
+                Some(ui.up())
+            } else if focus == ui.path && key == VK_RETURN {
+                Some(ui.go_address())
+            } else if focus == ui.list && key == VK_RETURN {
                 Some(ui.activate())
             } else if focus == ui.list && key == VK_BACK {
                 Some(ui.up())
             } else if ctrl && key == 0x43 && focus == ui.list {
                 Some(ui.copy())
             } else if key == VK_F5 {
-                Some(ui.enter(ui.cwd.clone()))
+                Some(ui.reload_drives().and_then(|_| ui.enter(ui.cwd.clone())))
             } else {
                 None
             };

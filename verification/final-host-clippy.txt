@@ -1,2 +1,1 @@
-    Checking shell-platform v0.1.0 (<project>/crates/shell-platform)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s

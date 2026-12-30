@@ -38,12 +38,31 @@ impl Default for Modules {
         }
     }
 }
+/// Top preserves the previous default; Bottom is explicitly requested in TOML.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Top,
+    Bottom,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedApp {
+    pub label: String,
+    /// Only an explicit absolute local .exe path (validated again immediately before launch).
+    pub path: PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Only has effect with --replace-bar; never removes native secondary bars by default.
     pub hide_secondary: bool,
     pub theme: Theme,
+    pub edge: Edge,
+    pub pins: Vec<PinnedApp>,
     pub modules: Modules,
 }
 impl Config {
@@ -51,9 +70,65 @@ impl Config {
         if s.len() > CONFIG_CAP {
             return Err(Error("config exceeds 16 KiB".into()));
         }
-        toml::from_str(s.trim_start_matches('\u{feff}'))
-            .map_err(|e| Error(format!("Invalid config: {e}")))
+        let c: Self = toml::from_str(s.trim_start_matches('\u{feff}'))
+            .map_err(|e| Error(format!("Invalid config: {e}")))?;
+        if c.pins.len() > 8 {
+            return Err(Error("at most 8 pins".into()));
+        }
+        for pin in &c.pins {
+            if pin.label.trim().is_empty()
+                || pin.label.chars().count() > 24
+                || pin.label.chars().any(hidden_char)
+            {
+                return Err(Error("pin label must be 1–24 visible characters".into()));
+            }
+            if !pin_shape(&pin.path.to_string_lossy()) {
+                return Err(Error(
+                    "pin path must be an absolute local drive-letter path ending .exe".into(),
+                ));
+            }
+            if pin.args.len() > 16
+                || pin.args.iter().any(|a| a.contains('\0'))
+                || pin
+                    .args
+                    .iter()
+                    .map(|a| a.encode_utf16().count() + 1)
+                    .sum::<usize>()
+                    > 4096
+            {
+                return Err(Error("pin arguments exceed limits or contain NUL".into()));
+            }
+        }
+        Ok(c)
     }
+}
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
+}
+fn pin_shape(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.len() < 7
+        || b.len() > 1024
+        || !b[0].is_ascii_alphabetic()
+        || b[1] != b':'
+        || !matches!(b[2], b'/' | b'\\')
+    {
+        return false;
+    }
+    let rest = &path[3..];
+    rest.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|p| p.len() > 4 && p.as_bytes()[p.len() - 4..].eq_ignore_ascii_case(b".exe"))
+        && rest.split(['\\', '/']).all(|p| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && !p.ends_with(['.', ' '])
+                && !p
+                    .chars()
+                    .any(|c| hidden_char(c) || r#"<>:"|?*"#.contains(c))
+        })
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -124,6 +199,7 @@ pub fn parse_args(args: &[&str]) -> Result<Cli> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowInfo {
     pub id: isize,
+    pub pid: u32,
     pub title: String,
 }
 #[derive(Default)]
@@ -293,5 +369,71 @@ mod desktop_policy {
             parse_args(&["--config", "all-trays.toml"]).unwrap().mode,
             Mode::Try
         );
+    }
+}
+
+#[cfg(test)]
+mod v02_config_tests {
+    use super::*;
+    #[test]
+    fn defaults_unchanged() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.edge, Edge::Top);
+        assert!(c.pins.is_empty());
+    }
+    #[test]
+    fn structured_arguments_are_preserved() {
+        let c = Config::parse(
+            r#"
+ edge = "bottom"
+ [[pins]]
+ label = "Editor"
+ path = 'C:\Apps\edit.exe'
+ args = ["--flag","ab cd","&;literal",""]
+ "#,
+        )
+        .unwrap();
+        assert_eq!(c.edge, Edge::Bottom);
+        assert_eq!(c.pins[0].args, ["--flag", "ab cd", "&;literal", ""]);
+        assert_eq!(c.pins[0].path.to_string_lossy(), r"C:\Apps\edit.exe");
+    }
+    #[test]
+    fn bad_paths_are_rejected() {
+        for path in [
+            r"foo.exe",
+            r"\\server\a.exe",
+            r"C:app.exe",
+            r"C:\dir\..\a.exe",
+            r"C:\a.exe:stream",
+            r"C:\a.cmd",
+            r"C:\a.exe.lnk",
+            "C:/test/mmm🍀",
+        ] {
+            assert!(!pin_shape(path), "{path}");
+        }
+        assert!(pin_shape(r"D:\Ứng dụng\a.EXE"));
+    }
+    #[test]
+    fn bounded_config_pins() {
+        let pin = r#"
+ [[pins]]
+ label="test"
+ path='C:\a.exe'
+ "#;
+        assert!(Config::parse(&pin.repeat(9)).is_err());
+    }
+    #[test]
+    fn config_bad_pins() {
+        let cfg = r#"[[pins]]
+ label = "Editor"
+ path = 'C:\app.exe'
+ "#;
+        assert!(Config::parse(
+            &(cfg.to_owned()
+                + "args=['x']
+command='execute'")
+        )
+        .is_err());
+        assert!(Config::parse(&(cfg.to_owned() + r#"args=["\u0000"]"#)).is_err());
     }
 }

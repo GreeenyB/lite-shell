@@ -11,6 +11,7 @@
 //!   from the command line. Do not replace the parent handle with PID polling.
 //! - The AppBar HWND belongs to our UI thread. The bar must drop this
 //!   reservation before destroying its HWND. Session settings remain untouched.
+use crate::edges::{initial_bounds, negotiated_bounds, owner_matches};
 use crate::policy::{allows_class, handshake_tag, parse_handshake, valid_ready, MAX_TRAYS};
 use std::{
     ffi::{c_void, OsString},
@@ -222,7 +223,16 @@ fn trays(visible_only: bool, include_secondary: bool) -> Vec<Tray> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowItem {
     pub id: isize,
+    /// PID captured with the HWND; reject stale/reused handles before actions.
+    pub pid: u32,
     pub title: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Toggle,
+    Minimize,
+    Restore,
+    Close,
 }
 fn eligible(h: HWND) -> bool {
     unsafe {
@@ -261,7 +271,8 @@ pub fn windows() -> Vec<WindowItem> {
         .into_iter()
         .filter_map(|id| {
             let h = id as HWND;
-            if !eligible(h) {
+            let owner = pid(h);
+            if owner == 0 || !eligible(h) {
                 return None;
             }
             let n = unsafe { GetWindowTextLengthW(h) }.clamp(0, 1023);
@@ -270,24 +281,45 @@ pub fn windows() -> Vec<WindowItem> {
             }
             let mut b = vec![0; n as usize + 1];
             let actual = unsafe { GetWindowTextW(h, b.as_mut_ptr(), n + 1) };
-            (actual > 0).then(|| WindowItem {
+            (actual > 0 && pid(h) == owner).then(|| WindowItem {
                 id,
+                pid: owner,
                 title: String::from_utf16_lossy(&b[..actual.max(0) as usize]),
             })
         })
         .collect()
 }
-pub fn toggle(id: isize) -> io::Result<()> {
+/// Perform an explicit user gesture against a fresh, eligible task snapshot.
+/// HWND values are borrowed, not owned. Do not allow a stale saved ID to
+/// become an action against a different process after handle recycling.
+pub fn window_action(id: isize, expected_pid: u32, action: WindowAction) -> io::Result<()> {
     let h = id as HWND;
-    if !eligible(h) {
-        return Err(problem("window no longer eligible"));
+    if !eligible(h) || !owner_matches(expected_pid, pid(h)) {
+        return Err(problem(
+            "window no longer eligible or its owner has changed",
+        ));
     }
     unsafe {
-        if GetForegroundWindow() == h && IsIconic(h) == 0 {
-            return win(ShowWindowAsync(h, SW_MINIMIZE));
+        match action {
+            WindowAction::Close => {
+                // Ask the program to close gracefully. It may decline, prompt
+                // to save, be busy, or be protected by UIPI. Never kill it.
+                win(PostMessageW(h, WM_CLOSE, 0, 0))?;
+                return Ok(());
+            }
+            WindowAction::Minimize => return win(ShowWindowAsync(h, SW_MINIMIZE)),
+            WindowAction::Toggle if GetForegroundWindow() == h && IsIconic(h) == 0 => {
+                return win(ShowWindowAsync(h, SW_MINIMIZE))
+            }
+            WindowAction::Restore | WindowAction::Toggle => {}
         }
         if IsIconic(h) != 0 {
-            win(ShowWindowAsync(h, SW_RESTORE))?
+            win(ShowWindowAsync(h, SW_RESTORE))?;
+        }
+        // Windows enforces foreground activation rights. Do not send synthetic
+        // key presses or attach another thread merely to override that policy.
+        if !eligible(h) || !owner_matches(expected_pid, pid(h)) {
+            return Err(problem("window changed while restoring"));
         }
         if SetForegroundWindow(h) == 0 {
             return Err(problem("foreground activation declined"));
@@ -295,7 +327,6 @@ pub fn toggle(id: isize) -> io::Result<()> {
     }
     Ok(())
 }
-
 fn verify_parent_id(p: u32) -> io::Result<()> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     let snap = Kernel::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
@@ -664,13 +695,14 @@ pub fn emergency_restore() -> io::Result<()> {
     restore_windows(&all)
 }
 
-/// A reservation attached to a live, process-owned top-level window. This is
+/// A top/bottom reservation attached to a live, process-owned top-level window. This is
 /// an AppBar reservation, not a persistent SPI_SETWORKAREA setting. Explorer
 /// owns the calculation incl. other appbars: never overwrite a prior work area.
 pub struct AppBar {
     hw: HWND,
     height: i32,
     callback: u32,
+    bottom: bool,
     registered: bool,
     last: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
 }
@@ -680,10 +712,13 @@ impl AppBar {
         d.cbSize = size_of::<APPBARDATA>() as u32;
         d.hWnd = self.hw;
         d.uCallbackMessage = self.callback;
-        d.uEdge = ABE_TOP;
+        d.uEdge = if self.bottom { ABE_BOTTOM } else { ABE_TOP };
         d
     }
     pub fn register_top(hwnd: isize, height: i32, callback_msg: u32) -> io::Result<Self> {
+        Self::register(hwnd, height, callback_msg, false)
+    }
+    pub fn register(hwnd: isize, height: i32, callback_msg: u32, bottom: bool) -> io::Result<Self> {
         let hw = hwnd as HWND;
         if hw.is_null()
             || unsafe { IsWindow(hw) } == 0
@@ -700,6 +735,7 @@ impl AppBar {
             hw,
             height,
             callback: callback_msg,
+            bottom,
             registered: false,
             last: std::cell::Cell::new(None),
         };
@@ -713,21 +749,36 @@ impl AppBar {
     }
     pub fn reposition(&self) -> io::Result<()> {
         let mut d = self.data();
-        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        if width < 1 {
-            return Err(problem("primary monitor missing"));
-        }
+        let (width, screen_height) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let (left, top, right, bottom) =
+            initial_bounds(width, screen_height, self.height, self.bottom)
+                .ok_or_else(|| problem("primary monitor missing or too small"))?;
         d.rc = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: self.height,
+            left,
+            top,
+            right,
+            bottom,
         };
         if unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) } == 0 {
             return Err(problem("Explorer failed to negotiate appbar"));
         }
+        // Preserve Explorer's chosen edge. Enforce only the desired thickness.
         let r = d.rc;
-        d.rc.bottom = r.top.saturating_add(self.height);
+        let (left, top, right, bottom) = negotiated_bounds(
+            (r.left, r.top, r.right, r.bottom),
+            width,
+            screen_height,
+            self.height,
+            self.bottom,
+        )
+        .ok_or_else(|| problem("insufficient work area for appbar"))?;
+        d.rc = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
         let r = d.rc;
         let desired = (r.left, r.top, r.right, r.bottom);
         if self.last.get() != Some(desired) {

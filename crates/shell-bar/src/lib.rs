@@ -37,13 +37,27 @@ mod layout {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Item {
         Files,
+        Pin(usize),
         Window(usize),
+        MenuTarget,
+        Restore,
+        Minimize,
+        CloseWindow,
+        Cancel,
         Next,
         Clock,
         Close,
     }
     pub type Slots = Vec<(i32, i32, Item)>;
-    pub fn place(width: i32, dpi: u32, files: bool, count: usize, page: usize) -> (Slots, usize) {
+    pub fn place(
+        width: i32,
+        dpi: u32,
+        files: bool,
+        pins: usize,
+        windows: usize,
+        page: usize,
+    ) -> (Slots, usize) {
+        let count = pins.saturating_add(windows);
         let scale = |n: i32| (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32;
         let width = width.max(0);
         let mut s = Vec::new();
@@ -85,7 +99,16 @@ mod layout {
             let left = l + ((i64::from(end - l) * j as i64) / k as i64) as i32;
             let right = l + ((i64::from(end - l) * (j + 1) as i64) / k as i64) as i32;
             if right > left {
-                s.push((left, right, Item::Window(start + j)));
+                let index = start + j;
+                s.push((
+                    left,
+                    right,
+                    if index < pins {
+                        Item::Pin(index)
+                    } else {
+                        Item::Window(index - pins)
+                    },
+                ));
             }
         }
         if next > 0 && pages > 1 {
@@ -93,6 +116,45 @@ mod layout {
         }
         (s, pages)
     }
+    /// A modeless action strip uses full-size buttons or is unavailable.
+    /// The Close button is never a left/right ambiguity on narrow layouts.
+    pub fn menu(width: i32, dpi: u32) -> Option<Slots> {
+        let scale = |n: i32| (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32;
+        let sizes = [scale(84), scale(84), scale(64), scale(72), scale(48)];
+        let total: i32 = sizes.iter().sum();
+        if width < total + scale(100) {
+            return None;
+        }
+        let mut s = vec![(0, width - total, Item::MenuTarget)];
+        let mut left = width - total;
+        for (n, i) in sizes.into_iter().zip([
+            Item::Restore,
+            Item::Minimize,
+            Item::CloseWindow,
+            Item::Cancel,
+            Item::Close,
+        ]) {
+            s.push((left, left + n, i));
+            left += n;
+        }
+        Some(s)
+    }
+}
+#[cfg(any(windows, test))]
+fn stable_windows(
+    old: &[shell_core::WindowInfo],
+    mut fresh: Vec<shell_core::WindowInfo>,
+) -> Vec<shell_core::WindowInfo> {
+    use std::collections::HashMap;
+    // A foreground change alters EnumWindows Z order. Preserve the positions
+    // of surviving HWND+PID identities so a focus action does not shuffle buttons.
+    let rank: HashMap<_, _> = old
+        .iter()
+        .enumerate()
+        .map(|(n, w)| ((w.id, w.pid), n))
+        .collect();
+    fresh.sort_by_key(|w| rank.get(&(w.id, w.pid)).copied().unwrap_or(usize::MAX));
+    fresh
 }
 #[cfg(windows)]
 mod native;
@@ -121,6 +183,7 @@ mod tests {
         let mut ctx = Context::default();
         ctx.state.windows.push(shell_core::WindowInfo {
             id: 775,
+            pid: 8,
             title: "Test".into(),
         });
         let mut m = BarModule;
@@ -133,7 +196,7 @@ mod tests {
     fn tiles_stay_in_bounds_do_not_overlap() {
         for w in [0, 1, 24, 82, 180, 480, 2560] {
             for dpi in [48, 96, 144, 192, 768] {
-                let (mut s, _) = place(w, dpi, true, 70, 999);
+                let (mut s, _) = place(w, dpi, true, 6, 70, 999);
                 s.sort_by_key(|x| x.0);
                 assert!(s.iter().all(|(a, b, _)| *a >= 0 && b > a && *b <= w));
                 assert!(s.windows(2).all(|p| p[0].1 <= p[1].0));
@@ -141,11 +204,65 @@ mod tests {
         }
     }
     #[test]
+    fn pins_and_windows_paginate_without_starvation() {
+        let (_, pages) = place(610, 96, true, 17, 30, 0);
+        let mut pins = vec![];
+        let mut windows = vec![];
+        for page in 0..pages {
+            for (_, _, item) in place(610, 96, true, 17, 30, page).0 {
+                match item {
+                    Item::Pin(i) => pins.push(i),
+                    Item::Window(i) => windows.push(i),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(pins, (0..17).collect::<Vec<_>>());
+        assert_eq!(windows, (0..30).collect::<Vec<_>>());
+    }
+    #[test]
+    fn right_click_actions_not_truncated_into_misleading_buttons() {
+        assert!(menu(400, 96).is_none());
+        let s = menu(610, 96).unwrap();
+        assert_eq!(s.len(), 6);
+        assert_eq!(s.first().unwrap().2, Item::MenuTarget);
+        assert_eq!(s.last().unwrap().1, 610);
+        assert!(s.windows(2).all(|p| p[0].1 == p[1].0));
+        assert_eq!(s.iter().filter(|v| v.2 == Item::CloseWindow).count(), 1);
+    }
+    #[test]
+    fn stable_order_preserves_same_identity_but_not_reused_handle() {
+        let w = |id, pid, title: &str| shell_core::WindowInfo {
+            id,
+            pid,
+            title: title.to_owned(),
+        };
+        let old = vec![w(2, 201, "a"), w(1, 101, "b"), w(3, 301, "c")];
+        let new = vec![
+            w(1, 101, "b*"),
+            w(4, 400, "new"),
+            w(2, 201, "a*"),
+            w(3, 999, "reused"),
+        ];
+        assert_eq!(
+            stable_windows(&old, new)
+                .iter()
+                .map(|w| (w.id, w.pid, w.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (2, 201, "a*"),
+                (1, 101, "b*"),
+                (4, 400, "new"),
+                (3, 999, "reused")
+            ]
+        );
+    }
+    #[test]
     fn paging_shows_every_window() {
         let mut seen = vec![];
-        let (_, n) = place(700, 96, false, 29, 0);
+        let (_, n) = place(700, 96, false, 0, 29, 0);
         for p in 0..n {
-            for (_, _, i) in place(700, 96, false, 29, p).0 {
+            for (_, _, i) in place(700, 96, false, 0, 29, p).0 {
                 if let Item::Window(i) = i {
                     seen.push(i)
                 }

@@ -1,7 +1,7 @@
 [package]
 license.workspace = true
 name="shell-platform"
-version="0.1.0"
+version.workspace = true
 edition="2021"
 publish=false
 [target.'cfg(windows)'.dependencies]

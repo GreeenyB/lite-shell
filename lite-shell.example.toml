@@ -1,6 +1,13 @@
 theme = "dark"
+edge = "top"
 # Hides secondary Explorer bars only if --replace-bar is explicitly used.
 hide_secondary = false
 [modules]
 bar = true
 fm = true
+
+# Optional: copy and uncomment these lines, using a trusted local GUI app.
+# [[pins]]
+# label = "Editor"
+# path = 'C:\Tools\Editor\editor.exe'
+# args = []

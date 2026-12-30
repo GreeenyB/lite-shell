@@ -1,31 +1,33 @@
-   Compiling shell-platform v0.1.0 (<project>/crates/shell-platform)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
-     Running unittests src/main.rs (target/debug/build/shell-app/957c653e5825986c/out/lite_shell-957c653e5825986c)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/main.rs (target/debug/build/shell-app/72d2f620128abfb7/out/lite_shell-72d2f620128abfb7)
 
 running 1 test
 test config_paths::no_devices_or_streams ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-bar/6462b70db30f4678/out/shell_bar-6462b70db30f4678)
+     Running unittests src/lib.rs (target/debug/build/shell-bar/8645a2d0f7b497cd/out/shell_bar-8645a2d0f7b497cd)
 
-running 4 tests
+running 7 tests
 test tests::optional_files_never_dispatch_when_disabled ... ok
 test tests::paging_shows_every_window ... ok
+test tests::pins_and_windows_paginate_without_starvation ... ok
+test tests::right_click_actions_not_truncated_into_misleading_buttons ... ok
+test tests::stable_order_preserves_same_identity_but_not_reused_handle ... ok
 test tests::tiles_stay_in_bounds_do_not_overlap ... ok
 test tests::visible_window_and_exit_commands_preserve_identity ... ok
 
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-core/9690685edd787576/out/shell_core-9690685edd787576)
+     Running unittests src/lib.rs (target/debug/build/shell-core/0fe60dac494d0bd7/out/shell_core-0fe60dac494d0bd7)
 
-running 17 tests
-test tests::backpressure ... ok
+running 22 tests
 test tests::bare_fm_leaves_switch ... ok
-test tests::bounded_config ... ok
-test desktop_policy::secondary_trays_require_explicit_consent ... ok
+test tests::backpressure ... ok
 test tests::config_default ... ok
+test tests::bounded_config ... ok
 test tests::bom ... ok
+test desktop_policy::secondary_trays_require_explicit_consent ... ok
 test tests::conflicting_modes ... ok
 test tests::dupe_config ... ok
 test tests::explicit_modes ... ok
@@ -35,36 +37,48 @@ test tests::missing_paths ... ok
 test tests::no_arguments_safe ... ok
 test tests::reserved_mode ... ok
 test tests::theme_and_runtime_gate ... ok
-test tests::rejects_typos ... ok
 test tests::unknown_cli_rejected ... ok
+test tests::rejects_typos ... ok
+test v02_config_tests::bad_paths_are_rejected ... ok
+test v02_config_tests::structured_arguments_are_preserved ... ok
+test v02_config_tests::defaults_unchanged ... ok
+test v02_config_tests::bounded_config_pins ... ok
+test v02_config_tests::config_bad_pins ... ok
 
-test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-fm/72d96daee6ffc198/out/shell_fm-72d96daee6ffc198)
+     Running unittests src/lib.rs (target/debug/build/shell-fm/1a01846038ba4a16/out/shell_fm-1a01846038ba4a16)
 
-running 4 tests
+running 8 tests
+test model::tests::concise_sizes ... ok
+test model::tests::history_back_forward_branch_cap ... ok
 test model::tests::docs_not_programs ... ok
+test model::tests::dates_utc ... ok
 test model::tests::neutralize_bidi ... ok
 test model::tests::reject_device_names ... ok
 test model::tests::search_literal ... ok
+test model::tests::size_and_time_sort_stable_groups ... ok
 
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/8d8949face7bb1c4/out/lite_fm-8d8949face7bb1c4)
+     Running unittests src/main.rs (target/debug/build/shell-fm/8ab9ccb3bb7f4b3a/out/lite_fm-8ab9ccb3bb7f4b3a)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-platform/293f4d1d53c1cbb0/out/shell_platform-293f4d1d53c1cbb0)
+     Running unittests src/lib.rs (target/debug/build/shell-platform/a9a970227c0459bb/out/shell_platform-a9a970227c0459bb)
 
-running 4 tests
+running 7 tests
+test edges::tests::negotiated_edges_respect_other_reservations ... ok
+test edges::tests::primary_edges_start_at_top_or_bottom ... ok
 test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
-test policy::tests::handshake_default_primary_only ... ok
+test edges::tests::reject_zero_or_changed_snapshot_pid ... ok
 test policy::tests::malformed_protocol_denied ... ok
+test policy::tests::handshake_default_primary_only ... ok
 test policy::tests::secondary_explicit_opt_in ... ok
 
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
    Doc-tests shell_bar
 
