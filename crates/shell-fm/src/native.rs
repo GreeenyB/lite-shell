@@ -771,6 +771,7 @@ struct DeepView {
     progress: SearchProgress,
     completion: Option<String>,
     finished: bool,
+    explicitly_sorted: bool,
     ui_skipped: u64,
 }
 fn search_validate(path: &Path) -> io::Result<()> {
@@ -779,7 +780,7 @@ fn search_validate(path: &Path) -> io::Result<()> {
 fn completion_text(summary: &SearchSummary) -> String {
     match summary.reason {
         StopReason::Complete if summary.progress.skipped > 0 || summary.progress.errors > 0 => {
-            "Finished with skips/errors".into()
+            "Finished (partial: skips/errors)".into()
         }
         StopReason::Complete => "Complete".into(),
         StopReason::Cancelled => "Cancelled (partial)".into(),
@@ -792,16 +793,24 @@ fn completion_text(summary: &SearchSummary) -> String {
                 (f.results, "result"),
                 (f.path_bytes, "path"),
                 (f.total_path_bytes, "path budget"),
-                (f.stack, "stack"),
+                (f.stack, "queue"),
             ] {
                 if hit {
                     limits.push(name);
                 }
             }
-            if limits.is_empty() {
+            let reason = if limits.is_empty() {
                 "Limited (partial)".into()
             } else {
                 format!("Limited: {}", limits.join("/"))
+            };
+            if summary.progress.policy_skipped > 0 {
+                format!(
+                    "{reason}; {} system dirs skipped",
+                    summary.progress.policy_skipped
+                )
+            } else {
+                reason
             }
         }
         StopReason::RootRejected | StopReason::IoError | StopReason::WorkerFailed => {
@@ -1167,14 +1176,24 @@ impl Ui {
             _ => Ok(()),
         }
     }
+    fn search_running(&self) -> bool {
+        self.deep.as_ref().is_some_and(|d| !d.finished)
+    }
+    fn discovery_order(&self) -> bool {
+        self.deep.as_ref().is_some_and(|d| !d.explicitly_sorted)
+    }
     fn sort_menu(&mut self) -> io::Result<()> {
+        if self.search_running() {
+            return Err(err("Deep Search is streaming. Sort after it finishes."));
+        }
+        let discovery = self.discovery_order();
         let m = Popup::new()?;
         for (i, k, title) in [
             (1, SortKey::Name, "Name"),
             (2, SortKey::Size, "Size"),
             (3, SortKey::Modified, "Modified UTC"),
         ] {
-            m.item(i, title, true, self.sort.key == k)?;
+            m.item(i, title, true, !discovery && self.sort.key == k)?;
         }
         let k = match m.select(self.root, self.sort_button)? {
             Some(1) => SortKey::Name,
@@ -1182,7 +1201,7 @@ impl Ui {
             Some(3) => SortKey::Modified,
             _ => return Ok(()),
         };
-        if self.sort.key != k {
+        if discovery || self.sort.key != k {
             self.sort = Sort {
                 key: k,
                 descending: false,
@@ -1322,6 +1341,19 @@ impl Ui {
     }
     fn set_report_scope(&self, deep: bool) {
         visual::set_deep_scope(deep);
+        unsafe {
+            EnableWindow(self.sort_button, (!deep) as i32);
+            EnableWindow(self.direction, (!deep) as i32);
+            SetWindowTextW(
+                self.direction,
+                w(if deep {
+                    "BFS"
+                } else {
+                    direction_text(self.sort)
+                })
+                .as_ptr(),
+            );
+        }
         let mut title = w(if deep { "Relative path" } else { "Name" });
         let col = LVCOLUMNW {
             mask: LVCF_TEXT,
@@ -1388,7 +1420,6 @@ impl Ui {
                 "Previous search is still stopping (I/O in flight). Try Enter again after it finishes."
             }));
         }
-        self.stop_deep(true);
         let generation = self.search_generation.wrapping_add(1);
         let root = self.cwd.clone();
         // All filesystem traversal/revalidation happens in the worker. The
@@ -1397,10 +1428,16 @@ impl Ui {
             .map_err(|e|if e.kind()==io::ErrorKind::WouldBlock{
                 err("Previous Deep Search is still stopping (I/O in flight). Press Enter again after it finishes.")
             }else{e})?;
+        // A successful new start replaces the old view directly, rather than
+        // rebuilding the shallow directory before clearing it again.
+        // If start returned Busy/error the previous view remains intact.
+        self.stop_deep(false);
         self.search_generation = generation;
         if unsafe { SetTimer(self.root, SEARCH_TIMER_ID, SEARCH_TICK_MS, None) } == 0 {
             task.cancel();
             drop(task);
+            self.set_report_scope(false);
+            self.refresh();
             return Err(err("Cannot start Deep Search polling timer."));
         }
         self.search_task = Some(task);
@@ -1409,14 +1446,10 @@ impl Ui {
             root,
             results: Vec::new(),
             pending: VecDeque::new(),
-            progress: SearchProgress {
-                visited: 0,
-                matches: 0,
-                skipped: 0,
-                errors: 0,
-            },
+            progress: SearchProgress::default(),
             completion: None,
             finished: false,
+            explicitly_sorted: false,
             ui_skipped: 0,
         });
         self.set_report_scope(true);
@@ -1547,6 +1580,10 @@ impl Ui {
         if finalize {
             if let Some(d) = self.deep.as_mut() {
                 d.finished = true;
+                if d.ui_skipped > 0 || self.list_error {
+                    let reason = d.completion.as_deref().unwrap_or("Stopped");
+                    d.completion = Some(format!("{reason} (UI partial)"));
+                }
                 let reason = d.completion.as_deref().unwrap_or("Stopped (partial)");
                 unsafe {
                     SetWindowTextW(
@@ -1559,8 +1596,13 @@ impl Ui {
                 KillTimer(self.root, SEARCH_TIMER_ID);
             }
             drop(self.search_task.take());
-            // Sort once after walking; no timer, handle or incremental UI work at idle.
-            self.resort();
+            // Keep discovery order and selected row identity at completion.
+            // Only an explicit user sort may rebuild the bounded list now.
+            unsafe {
+                EnableWindow(self.sort_button, 1);
+                EnableWindow(self.direction, 1);
+            }
+            self.status(self.list_error);
         } else {
             self.status(self.list_error);
         }
@@ -1671,9 +1713,10 @@ impl Ui {
             let shown = self.visible.len();
             let skipped = d.progress.skipped.saturating_add(d.ui_skipped);
             self.message(&format!(
-                "Deep: {reason} · {shown}/{} found · {} scanned · {skipped} skip · {} err{}",
+                "Deep: {reason} · {shown}/{} found · {} scanned · {skipped} skip ({} policy) · {} err{}",
                 d.progress.matches,
                 d.progress.visited,
+                d.progress.policy_skipped,
                 d.progress.errors,
                 if allocation_error {
                     " · list unavailable"
@@ -1893,14 +1936,21 @@ impl Ui {
         Ok(())
     }
     fn resort(&mut self) {
+        if self.search_running() {
+            self.message("Deep Search is streaming. Sort after it finishes.");
+            return;
+        }
         let sort = self.sort;
         if let Some(d) = self.deep.as_mut() {
+            d.explicitly_sorted = true;
             d.results.sort_unstable_by(|a, b| {
                 compare_entries(&a.entry, &b.entry, sort).then_with(|| a.relative.cmp(&b.relative))
             });
-        } else {
-            order(&mut self.entries, sort);
         }
+        // The sort preference is shared with the one-level view. Keep its
+        // preserved entries ordered on this explicit user action, so leaving
+        // Deep Search never displays a new arrow over stale shallow ordering.
+        order(&mut self.entries, sort);
 
         visual::set_sort(self.sort);
         unsafe {
@@ -2199,7 +2249,10 @@ impl Ui {
             DRIVE if h == self.drive && n == CBN_SELENDOK as usize => self.select_drive(),
             SORT if h == self.sort_button && n == 0 => self.sort_menu(),
             DIRECTION if h == self.direction && n == 0 => {
-                self.sort.descending = !self.sort.descending;
+                if self.search_running() {
+                    return Err(err("Deep Search is streaming. Sort after it finishes."));
+                }
+                self.sort.descending = !self.discovery_order() && !self.sort.descending;
                 self.resort();
                 Ok(())
             }
@@ -2236,14 +2289,9 @@ pub fn run(
     }
     let dupe = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let _mutex = Mutex(handle);
-    if dupe {
-        // A named mutex identifies an existing session, not a trustworthy
-        // arbitrary HWND. Never focus a window found by a spoofable class.
-        unsafe {
-            MessageBoxW(null_mut(),w("Lite Files is already running in this session. Use its existing window, or close it before starting a new session.").as_ptr(),w("Lite Files").as_ptr(),MB_OK|MB_ICONINFORMATION);
-        }
-        return Ok(());
-    }
+    // The mutex is a session identity only. Never activate an arbitrary class
+    // window and never report a new launch success for a duplicate process.
+    ensure_new_instance(dupe)?;
     let saved = match favorites {
         Some(p) => read_favorites(p)?,
         None => Vec::new(),
@@ -2535,7 +2583,12 @@ pub fn run(
         }
         if m.hwnd == root && m.message == LIST_COLUMN {
             if m.lParam as usize == list_epoch() {
-                if let Some(sort) = sort_from_column(ui.sort, m.wParam as i32) {
+                if ui.search_running() {
+                    ui.message("Deep Search is streaming. Sort after it finishes.");
+                } else if let Some(mut sort) = sort_from_column(ui.sort, m.wParam as i32) {
+                    if ui.discovery_order() {
+                        sort.descending = false;
+                    }
                     ui.sort = sort;
                     ui.resort();
                 }

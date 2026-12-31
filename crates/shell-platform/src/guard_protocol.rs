@@ -19,7 +19,9 @@ pub struct Request {
 }
 impl Request {
     pub fn new(bottom: bool, height: i32) -> io::Result<Self> {
-        if !(1..=512).contains(&height) {
+        // Zero is an explicit auto-hide policy, not a missing value.
+        // It is authenticated and checked against the pre-GO journal.
+        if !(0..=512).contains(&height) {
             return Err(invalid("invalid dock reservation height"));
         }
         Ok(Self { bottom, height })
@@ -161,6 +163,18 @@ mod tests {
         read_active(&mut r).unwrap();
     }
     #[test]
+    fn explicit_zero_height_autohide_roundtrips_but_negative_height_fails() {
+        for bottom in [false, true] {
+            let request = Request::new(bottom, 0).unwrap();
+            assert_eq!(
+                Request::read_from(&mut Cursor::new(request.encode())).unwrap(),
+                request
+            );
+            assert!(Request::new(bottom, -1).is_err());
+            assert!(Request::new(bottom, 513).is_err());
+        }
+    }
+    #[test]
     fn fragmented_headers_and_payload_are_exact() {
         let req = Request::new(false, 64).unwrap();
         let mut r = Fragments(Cursor::new(req.encode()), 1);
@@ -181,7 +195,7 @@ mod tests {
         for b in [
             *b"LS02\0\x20\0\0\0",
             *b"LS01\x02\x20\0\0\0",
-            *b"LS01\0\0\0\0\0",
+            *b"LS01\0\xff\xff\xff\xff",
         ] {
             assert!(Request::read_from(&mut Cursor::new(b)).is_err());
         }

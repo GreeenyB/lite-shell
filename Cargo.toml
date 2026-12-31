@@ -3,7 +3,7 @@ members = ["crates/shell-core","crates/shell-platform","crates/shell-bar","crate
 default-members = ["crates/shell-app"]
 resolver = "2"
 [workspace.package]
-version = "0.7.1"
+version = "0.8.1"
 edition = "2021"
 license = "MIT"
 [workspace.dependencies]

@@ -1,68 +1,18 @@
-PE release file types and sizes:
-bin/lite-fm.exe:    PE32+ executable for MS Windows 6.00 (GUI), x86-64, 7 sections
-bin/lite-shell.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 6 sections
- 664576 bin/lite-fm.exe
- 738816 bin/lite-shell.exe
-1403392 total
-86ffcf14858882bc866eae143a0e6107ca00c2803cb477049225e2d975e57486  bin/lite-fm.exe
-383cc81481e7dee628c397edd4d015d604a0c1e57010f471814a2d7719d6679e  bin/lite-shell.exe
----- bin/lite-fm.exe ----
-DllCharacteristics	00008160
-	DLL Name: bcryptprimitives.dll
-	DLL Name: api-ms-win-core-synch-l1-2-0.dll
-	DLL Name: comctl32.dll
-	00091e70  <none>  0000  ImageList_Add
-	00091e98  <none>  0000  SetWindowSubclass
-	DLL Name: dwmapi.dll
-	00091eb8  <none>  0000  DwmSetWindowAttribute
-	DLL Name: gdi32.dll
-	00091ec8  <none>  0000  CreateDIBSection
-	DLL Name: kernel32.dll
-	00091f68  <none>  0000  CreateThread
-	00091f90  <none>  0000  FindFirstFileExW
-	00091f98  <none>  0000  FindNextFileW
-	00091ff8  <none>  0000  GetDriveTypeW
-	000920f0  <none>  0000  ReadFileEx
-	00092150  <none>  0000  WriteFileEx
-	DLL Name: ole32.dll
-	DLL Name: shell32.dll
-	DLL Name: user32.dll
-	000922c8  <none>  0000  LoadIconW
-	00092358  <none>  0000  SystemParametersInfoW
-	DLL Name: uxtheme.dll
-	DLL Name: ntdll.dll
-	000923a0  <none>  0000  NtReadFile
-	000923a8  <none>  0000  NtWriteFile
-	DLL Name: msvcrt.dll
----- bin/lite-shell.exe ----
-DllCharacteristics	00008160
-	DLL Name: bcryptprimitives.dll
-	DLL Name: advapi32.dll
-	DLL Name: api-ms-win-core-synch-l1-2-0.dll
-	DLL Name: api-ms-win-shcore-scaling-l1-1-1.dll
-	DLL Name: comctl32.dll
-	DLL Name: dwmapi.dll
-	000a67a8  <none>  0000  DwmSetWindowAttribute
-	DLL Name: gdi32.dll
-	000a67d0  <none>  0000  CreateDIBSection
-	DLL Name: kernel32.dll
-	000a68a8  <none>  0000  CreatePipe
-	000a68b8  <none>  0000  CreateThread
-	000a68e0  <none>  0000  FindFirstFileExW
-	000a6948  <none>  0000  GetDriveTypeW
-	000a6a60  <none>  0000  PeekNamedPipe
-	000a6a98  <none>  0000  ReadFile
-	000a6aa0  <none>  0000  ReadFileEx
-	000a6b28  <none>  0000  WriteFile
-	000a6b30  <none>  0000  WriteFileEx
-	DLL Name: ole32.dll
-	DLL Name: shell32.dll
-	DLL Name: user32.dll
-	000a6d30  <none>  0000  SystemParametersInfoW
-	DLL Name: ntdll.dll
-	000a6d80  <none>  0000  NtReadFile
-	000a6d88  <none>  0000  NtWriteFile
-	DLL Name: msvcrt.dll
-RT_MANIFEST type24 ID1 lang0x409: CommonControls6, LiteFiles0.7.2.0, asInvoker/uiAccess=false PASS
-RT_GROUP_ICON type14 ID101: 7 original frame sizes embedded exactly PASS
-Expected native pipe/SPI/DWM/FM imports & resources; FM-only search marker; no checked registry-write/network/force-kill/injection/AppBar/layered imports PASS
+lite-shell.exe 819200 9fe09dfc6a13b1e79a5da6e11a518fac2abd88fdade49f5d48ec3b2ba996f897 PE32+ x64 CUI ASLR/HA/NX 0x8160
+DLLs: bcryptprimitives.dll, advapi32.dll, api-ms-win-core-synch-l1-2-0.dll, api-ms-win-shcore-scaling-l1-1-1.dll, comctl32.dll, dwmapi.dll, gdi32.dll, kernel32.dll, ntdll.dll, ole32.dll, setupapi.dll, shell32.dll, user32.dll, oleaut32.dll, msvcrt.dll
+PASS designated network/registry-write/injection/force-kill/layered/AppBar import scan
+lite-fm.exe 673792 3479afdf9ca0f6eae1298954dae8ae537fed162dc782e73e50e910495618ea76 PE32+ x64 GUI ASLR/HA/NX 0x8160
+DLLs: bcryptprimitives.dll, api-ms-win-core-synch-l1-2-0.dll, comctl32.dll, dwmapi.dll, gdi32.dll, kernel32.dll, ole32.dll, shell32.dll, user32.dll, uxtheme.dll, ntdll.dll, msvcrt.dll
+PASS designated network/registry-write/injection/force-kill/layered/AppBar import scan
+PASS native FM import FindFirstFileExW
+PASS native FM import FindNextFileW
+PASS native FM import FindClose
+PASS exact embedded RT_MANIFEST/ID1, LiteFiles 0.8.1.0, CommonControls6, asInvoker/uiAccess=false
+PASS icon frame 1 exact bytes 745
+PASS icon frame 2 exact bytes 1156
+PASS icon frame 3 exact bytes 1487
+PASS icon frame 4 exact bytes 2266
+PASS icon frame 5 exact bytes 2964
+PASS icon frame 6 exact bytes 5826
+PASS icon frame 7 exact bytes 2161
+Static PE/resource audit. Windows execution not performed.

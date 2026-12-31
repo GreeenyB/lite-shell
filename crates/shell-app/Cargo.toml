@@ -12,6 +12,8 @@ bar = ["dep:shell-bar"]
 fm = []
 # The shipped release enables this feature explicitly; ordinary builds do not.
 status = ["bar", "shell-bar/status"]
+bluetooth = ["bar", "shell-bar/bluetooth"]
+audio = ["bar", "shell-bar/audio"]
 [dependencies]
 shell-core.workspace = true
 [target.'cfg(windows)'.dependencies]

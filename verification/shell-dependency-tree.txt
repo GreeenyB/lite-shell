@@ -1,6 +1,7 @@
-shell-app v0.7.2 (<project>/crates/shell-app)
-├── shell-bar v0.7.2 (<project>/crates/shell-bar)
-│   ├── shell-core v0.7.2 (<project>/crates/shell-core)
+$ cargo tree --locked --offline -p shell-app --target x86_64-pc-windows-gnu --features shell-app/status,shell-app/audio,shell-app/bluetooth
+shell-app v0.8.1 (<project>/crates/shell-app)
+├── shell-bar v0.8.1 (<project>/crates/shell-bar)
+│   ├── shell-core v0.8.1 (<project>/crates/shell-core)
 │   │   ├── serde v1.0.230
 │   │   │   ├── serde_core v1.0.230
 │   │   │   └── serde_derive v1.0.230 (proc-macro)
@@ -26,11 +27,30 @@ shell-app v0.7.2 (<project>/crates/shell-app)
 │   │           ├── serde_spanned v0.6.9 (*)
 │   │           ├── toml_datetime v0.6.11 (*)
 │   │           └── winnow v0.7.15
-│   ├── shell-platform v0.7.2 (<project>/crates/shell-platform)
+│   ├── shell-platform v0.8.1 (<project>/crates/shell-platform)
 │   │   └── windows-sys v0.59.0
 │   │       └── windows-targets v0.52.6
 │   │           └── windows_x86_64_gnu v0.52.6
+│   ├── windows v0.59.0
+│   │   ├── windows-core v0.59.0
+│   │   │   ├── windows-implement v0.59.0 (proc-macro)
+│   │   │   │   ├── proc-macro2 v1.0.113 (*)
+│   │   │   │   ├── quote v1.0.47 (*)
+│   │   │   │   └── syn v2.0.119
+│   │   │   │       ├── proc-macro2 v1.0.113 (*)
+│   │   │   │       ├── quote v1.0.47 (*)
+│   │   │   │       └── unicode-ident v1.0.27
+│   │   │   ├── windows-interface v0.59.3 (proc-macro)
+│   │   │   │   ├── proc-macro2 v1.0.113 (*)
+│   │   │   │   ├── quote v1.0.47 (*)
+│   │   │   │   └── syn v2.0.119 (*)
+│   │   │   ├── windows-result v0.3.4
+│   │   │   │   └── windows-link v0.1.3
+│   │   │   ├── windows-strings v0.3.1
+│   │   │   │   └── windows-link v0.1.3
+│   │   │   └── windows-targets v0.53.5
+│   │   │       └── windows_x86_64_gnu v0.53.1
+│   │   └── windows-targets v0.53.5 (*)
 │   └── windows-sys v0.59.0 (*)
-├── shell-core v0.7.2 (<project>/crates/shell-core) (*)
-└── shell-platform v0.7.2 (<project>/crates/shell-platform) (*)
-Shell app has no linked FM crate: PASS
+├── shell-core v0.8.1 (<project>/crates/shell-core) (*)
+└── shell-platform v0.8.1 (<project>/crates/shell-platform) (*)

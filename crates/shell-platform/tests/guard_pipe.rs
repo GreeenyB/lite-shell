@@ -180,6 +180,26 @@ fn valid_request() -> [u8; p::REQUEST_LEN] {
 }
 
 #[test]
+fn real_process_zero_reservation_request_keeps_go_boundary() {
+    for bottom in [false, true] {
+        let mut c = Peer::spawn("normal");
+        c.send(&Request::new(bottom, 0).unwrap().encode());
+        assert_eq!(
+            c.ready().unwrap(),
+            Ready {
+                hwnd: 123,
+                pid: 456
+            }
+        );
+        c.send(b"H");
+        c.active().unwrap();
+        let (ok, trace) = c.finish();
+        assert!(ok, "{trace}");
+        assert!(trace.contains(&format!("REQUEST {bottom} 0")));
+        assert!(trace.contains("MOCK_ENTERED") && trace.contains("MOCK_RESTORED"));
+    }
+}
+#[test]
 fn real_process_coalesced_request() {
     normal(false);
 }

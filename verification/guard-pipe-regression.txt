@@ -1,15 +1,17 @@
 $ cargo test --locked --offline -p shell-platform --features protocol-tests --test guard_pipe
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
-     Running tests/guard_pipe.rs (target/debug/build/shell-platform/394cac83acb6e31e/out/guard_pipe-394cac83acb6e31e)
+   Compiling shell-platform v0.8.1 (<project>/crates/shell-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.41s
+     Running tests/guard_pipe.rs (target/debug/build/shell-platform/b0a9db23d3b20aaa/out/guard_pipe-b0a9db23d3b20aaa)
 
-running 7 tests
+running 8 tests
 test real_process_lost_active_requires_cleanup ... ok
+test real_process_malformed_request_and_ready_fail_closed ... ok
 test real_process_eof_before_go_never_enters ... ok
 test real_process_coalesced_request ... ok
-test real_process_malformed_request_and_ready_fail_closed ... ok
+test real_process_zero_reservation_request_keeps_go_boundary ... ok
 test real_process_snapshot_rejected_or_wrong_go_never_enters ... ok
 test real_process_fragmented_request ... ok
 test real_process_early_exit_and_portable_timeout_adapter ... ok
 
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
 

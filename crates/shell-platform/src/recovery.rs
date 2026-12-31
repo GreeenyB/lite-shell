@@ -30,6 +30,9 @@ use windows_sys::Win32::{
 };
 
 const LIMIT: usize = 4096;
+// Keep the existing v0.7 record namespace and format. The encoded height
+// field now explicitly admits zero; old positive records decode to the
+// identical owned rectangle and cannot be silently ignored.
 const MAGIC: &[u8; 8] = b"LTSWA07\0";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,8 +395,11 @@ impl Record {
         }
         Ok(())
     }
-    pub(super) fn strip(&self) -> Bounds {
+    pub(super) fn strip(&self) -> Option<Bounds> {
         self.plan.strip
+    }
+    pub(super) fn placement_bounds(&self) -> Bounds {
+        self.plan.placement_bounds()
     }
     pub(super) fn verify_before_hide(&self) -> io::Result<()> {
         self.verify_identity()?;
@@ -443,6 +449,21 @@ impl Record {
             && matches!(dpi_identity(self.target),Ok(x) if x==self.dpi)
             && matches!(current_work(),Ok(x) if x==self.plan.owned)
     }
+    fn restore_owned_once(&self) -> io::Result<()> {
+        self.verify_identity()?;
+        let current = current_work()?;
+        if !self.target.matches() {
+            return Err(problem("Explorer changed before exact work-area restore"));
+        }
+        let hidden = unsafe { IsWindowVisible(self.target.hw as HWND) } == 0;
+        match restore_decision(&self.plan, Some(current), true, hidden) {
+            RestoreDecision::AlreadyOriginal | RestoreDecision::TrayOnly => Ok(()),
+            RestoreDecision::WriteOriginal => set_work_once(self.plan.original),
+            RestoreDecision::PreserveUnknown => {
+                Err(problem("work area changed before restore; preserved it"))
+            }
+        }
+    }
     fn restore(&self) -> io::Result<()> {
         self.verify_scope()?;
         let original_live = self.target.matches();
@@ -457,13 +478,15 @@ impl Record {
                 "original Explorer/monitor/DPI changed; work area left untouched",
             ));
         } else {
-            match restore_decision(&self.plan,current_work().ok(),true){
+            let hidden =
+                self.target.matches() && unsafe { IsWindowVisible(self.target.hw as HWND) } == 0;
+            match restore_decision(&self.plan,current_work().ok(),true,hidden){
                 RestoreDecision::AlreadyOriginal=>{},
                 RestoreDecision::WriteOriginal=>{
                     // Compare-own before one restore write. If readback
                     // differs due DPI or an external race, report unknown
                     // state without repeatedly writing guessed coordinates.
-                    if let Err(e)=set_work_once(self.plan.original){issue=Some(e)}
+                    if let Err(e)=self.restore_owned_once(){issue=Some(e)}
                 },
                 RestoreDecision::TrayOnly=>{
                     // May have been interrupted after hide before setter.

@@ -1,12 +1,32 @@
-22/22 shell-platform and shell-bar source/manifest/test members byte-identical to verified v0.7.1
-Cargo.toml only release version fields changed
-Cargo.lock only release version fields changed
-crates/shell-core/src/lib.rs only release version fields changed
-crates/shell-app/src/main.rs only release version fields changed
-crates/shell-fm/lite-fm.manifest only release version fields changed
-.github/workflows/ci.yml byte-identical
-tools/check-workarea.ps1 byte-identical
-tools/measure-ram.ps1 byte-identical
-crates/shell-fm/lite-fm.ico byte-identical
-crates/shell-fm/build.rs byte-identical
-New source files: shell-fm/src/search.rs and shell-fm/tests/deep_search.rs
+Exact v0.8.0 version1 ZIP SHA256: af34deef44dd44e415cabf07797f81872750f0df08e63db3fcae5ce8881e189c
+M ARCHITECTURE.md
+M CHANGELOG.md
+M Cargo.lock
+M Cargo.toml
+M README.md
+M WINDOWS_QA.md
+M crates/shell-app/src/main.rs
+M crates/shell-core/src/lib.rs
+M crates/shell-fm/README.md
+M crates/shell-fm/lite-fm.manifest
+M crates/shell-fm/src/native.rs
+M crates/shell-fm/src/search.rs
+A crates/shell-fm/src/search_entries.rs
+M crates/shell-fm/src/visual.rs
+M crates/shell-fm/tests/deep_search.rs
+Exact unchanged shell-bar and shell-platform crate/source/test files: 26
+Version-only: crates/shell-core/src/lib.rs
+Version-only: crates/shell-app/src/main.rs
+Version-only: crates/shell-fm/lite-fm.manifest
+Version-only: Cargo.toml
+Version-only: Cargo.lock
+Byte-identical: .github/workflows/ci.yml
+Byte-identical: crates/shell-fm/lite-fm.ico
+Byte-identical: crates/shell-fm/build.rs
+Byte-identical: crates/shell-fm/src/lib.rs
+Byte-identical: crates/shell-fm/src/main.rs
+Byte-identical: tools/check-workarea.ps1
+Byte-identical: tools/measure-ram.ps1
+Byte-identical: notices/CRATES.txt
+Third-party locked packages/checksums unchanged 44
+No new Cargo dependencies; no remote repository operation.

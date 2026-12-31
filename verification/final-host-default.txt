@@ -1,178 +1,212 @@
 $ cargo test --locked --offline --workspace
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
-     Running unittests src/main.rs (target/debug/build/shell-app/6fa9b8d68b435b1f/out/lite_shell-6fa9b8d68b435b1f)
+   Compiling shell-platform v0.8.1 (<project>/crates/shell-platform)
+   Compiling shell-bar v0.8.1 (<project>/crates/shell-bar)
+   Compiling shell-app v0.8.1 (<project>/crates/shell-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s
+     Running unittests src/main.rs (target/debug/build/shell-app/5df8e0aedd6d052e/out/lite_shell-5df8e0aedd6d052e)
 
 running 1 test
 test config_paths::no_devices_or_streams ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/config_cli.rs (target/debug/build/shell-app/6f3c4dac2df8a8ed/out/config_cli-6f3c4dac2df8a8ed)
+     Running tests/config_cli.rs (target/debug/build/shell-app/dccd81a41af46770/out/config_cli-dccd81a41af46770)
 
 running 6 tests
 test no_symlink_follow ... ok
-test no_conflicting_modes ... ok
 test literal_wrong_key_gets_matching_cli_hint ... ok
 test reject_wrong_position_and_invalid_clock ... ok
-test print_roundtrip_and_read_only ... ok
+test no_conflicting_modes ... ok
 test rejects_unreadable_types_and_oversized_input ... ok
+test print_roundtrip_and_read_only ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-bar/258ff9c951f33653/out/shell_bar-258ff9c951f33653)
+     Running unittests src/lib.rs (target/debug/build/shell-bar/b2575ca6d6fc48d8/out/shell_bar-b2575ca6d6fc48d8)
 
-running 20 tests
+running 35 tests
+test animation::tests::finite_motion_burst_and_reduced_motion ... ok
+test animation::tests::rapid_retarget_continuous_and_bounded ... ok
 test composite::tests::active_layer_translucent_but_content_remains_visible ... ok
+test animation::tests::visual_offsets_and_colors_are_bounded ... ok
+test animation::tests::slide_finite_and_directional ... ok
 test dock::tests::actual_2880_by_1800_at_200_percent_geometry_and_controls ... ok
-test dock::tests::all_pages_reachable_for_each_style ... ok
 test dock::tests::centered_and_inside_monitor ... ok
+test dock::tests::all_pages_reachable_for_each_style ... ok
 test dock::tests::natural_width_expands_and_caps ... ok
+test dock::tests::normal_replacement_reserves_52_dip_or_full_row ... ok
 test dock::tests::scaled_height_and_margin_stay_within_reservation_limit ... ok
 test dock::tests::tint_and_highlight_are_translucent ... ok
-test tests::formats_exact_local_fields ... ok
-test tests::expanded_clock_keeps_layout_bounded ... ok
-test tests::density_sizes_and_launcher_bounds ... ok
+test flyout_model::tests::palette_is_neutral_and_colorref_is_explicit ... ok
+test dock::slide_tests::slide_stays_in_owned_rect_even_next_to_adjacent_monitor ... ok
+test flyout_model::tests::panel_remains_on_anchored_monitor ... ok
 test dock::tests::tiles_never_overlap_and_exit_survives ... ok
+test flyout_model::tests::filter_keeps_identity_and_bounds_rows ... ok
+test system_flyout_backend::battery::tests::invalid_or_unknown_battery_is_not_zero ... ok
+test flyout_model::tests::all_accent_palettes_keep_text_contrast ... ok
+test system_flyout_backend::battery::tests::native_guid_and_connected_only ... ok
+test system_flyout_backend::battery::tests::bluetooth_names_are_bounded_valid_plain_utf16 ... ok
+test system_flyout_backend::tests::read_data_is_not_fabricated_and_explicit_write_is_clamped ... ok
+test system_flyout_backend::tests::month_grid_monday_first_leap_and_rollover ... ok
+test tests::density_sizes_and_launcher_bounds ... ok
+test tests::expanded_clock_keeps_layout_bounded ... ok
+test tests::formats_exact_local_fields ... ok
 test tests::optional_files_never_dispatch_when_disabled ... ok
+test tests::paging_shows_every_window ... ok
+test tests::pins_and_windows_paginate_without_starvation ... ok
 test tests::right_click_actions_not_truncated_into_misleading_buttons ... ok
 test tests::stable_order_preserves_same_identity_but_not_reused_handle ... ok
-test tests::pins_and_windows_paginate_without_starvation ... ok
-test tests::visible_window_and_exit_commands_preserve_identity ... ok
 test tests::tiles_stay_in_bounds_do_not_overlap ... ok
-test tests::paging_shows_every_window ... ok
+test tests::visible_window_and_exit_commands_preserve_identity ... ok
 test dock::tests::tiny_widths_disjoint_and_one_window_preserves_clock ... ok
 test composite::tests::actual_surface_corners_and_region_match_100_through_200_percent ... ok
 
-test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 
-     Running unittests src/lib.rs (target/debug/build/shell-core/6a388959e31bdcd1/out/shell_core-6a388959e31bdcd1)
+     Running unittests src/lib.rs (target/debug/build/shell-core/86e9d497157a10fb/out/shell_core-86e9d497157a10fb)
 
-running 37 tests
+running 38 tests
 test tests::bare_fm_leaves_switch ... ok
 test tests::backpressure ... ok
-test tests::bounded_config ... ok
-test tests::config_default ... ok
 test desktop_policy::secondary_trays_require_explicit_consent ... ok
-test tests::bom ... ok
+test tests::bounded_config ... ok
 test tests::conflicting_modes ... ok
+test tests::config_default ... ok
+test tests::bom ... ok
 test tests::dupe_config ... ok
 test tests::explicit_modes ... ok
-test tests::missing_paths ... ok
-test tests::no_arguments_safe ... ok
+test tests::fifo ... ok
 test tests::fm_arg ... ok
+test tests::reserved_mode ... ok
+test tests::missing_paths ... ok
+test tests::theme_and_runtime_gate ... ok
 test v02_config_tests::bad_paths_are_rejected ... ok
 test tests::rejects_typos ... ok
-test v02_config_tests::bounded_config_pins ... ok
-test tests::reserved_mode ... ok
-test tests::fifo ... ok
-test v02_config_tests::defaults_current_dock ... ok
-test v03_tests::check_obvious_invalid_pins ... ok
 test v03_tests::check_mode_preserves_path ... ok
-test v03_tests::clock_values ... ok
-test tests::theme_and_runtime_gate ... ok
+test tests::no_arguments_safe ... ok
 test tests::unknown_cli_rejected ... ok
-test v02_config_tests::structured_arguments_are_preserved ... ok
+test v02_config_tests::bounded_config_pins ... ok
+test v02_config_tests::defaults_current_dock ... ok
 test v02_config_tests::config_bad_pins ... ok
-test v03_tests::no_gui_mode_mixes ... ok
+test v03_tests::clock_values ... ok
+test v03_tests::printed_template_round_trips ... ok
+test v03_tests::check_obvious_invalid_pins ... ok
 test v03_tests::print_mode ... ok
-test v04_tests::current_print_template_still_roundtrips ... ok
+test v02_config_tests::structured_arguments_are_preserved ... ok
+test v03_tests::no_gui_mode_mixes ... ok
 test v03_tests::wrong_position_explained ... ok
+test v04_tests::exact_key_hints ... ok
 test v04_tests::weird_quoted_key_gets_generic_hint ... ok
 test v06_dock_tests::explicit_legacy_and_styles ... ok
-test v04_tests::exact_key_hints ... ok
-test v06_dock_tests::strict_dock_schema ... ok
+test v04_tests::current_print_template_still_roundtrips ... ok
 test v04_tests::density_and_launcher_config ... ok
-test v03_tests::printed_template_round_trips ... ok
 test v05_status_tests::status_is_explicitly_off ... ok
+test v06_dock_tests::strict_dock_schema ... ok
 test v06_dock_tests::visual_defaults_and_roundtrip ... ok
+test v08_config_tests::finite_accents_and_explicit_optional_modules ... ok
 
-test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/lib.rs (target/debug/build/shell-fm/bb2099b0a6af1dbf/out/shell_fm-bb2099b0a6af1dbf)
+     Running unittests src/lib.rs (target/debug/build/shell-fm/f0c00afd7a1f96d9/out/shell_fm-f0c00afd7a1f96d9)
 
-running 27 tests
-test model::tests::compact_two_rows_fit_reference_sizes ... ok
+running 33 tests
 test model::tests::concise_sizes ... ok
+test model::tests::compact_two_rows_fit_reference_sizes ... ok
 test model::tests::dates_utc ... ok
 test model::tests::cli_favorites_explicit ... ok
 test model::tests::directory_address_grammar_and_startup_gate ... ok
 test model::tests::direction_label_is_contextual ... ok
-test model::tests::escape_filter_and_popup_ownership ... ok
 test model::tests::docs_not_programs ... ok
+test model::tests::duplicate_reports_a_failed_new_launch ... ok
+test model::tests::escape_filter_and_popup_ownership ... ok
 test model::tests::explicit_windows_cli_path_survives_theme ... ok
 test model::tests::explorer_selection_exact_fragment ... ok
-test model::tests::fm_theme_flags_and_defaults ... ok
 test model::tests::explorer_selection_rejects_ambiguity ... ok
-test model::tests::history_back_forward_branch_cap ... ok
+test model::tests::fm_theme_flags_and_defaults ... ok
 test model::tests::neutral_palette_and_glyph_kinds ... ok
+test model::tests::history_back_forward_branch_cap ... ok
 test model::tests::neutralize_bidi ... ok
 test model::tests::palette_solid_text_contrast ... ok
 test model::tests::reject_device_names ... ok
 test model::tests::pins_capacity_and_remove ... ok
+test model::tests::selected_exact_metadata_and_unknowns ... ok
 test model::tests::saved_session_mapping ... ok
 test model::tests::report_cells_and_column_sort ... ok
-test model::tests::search_literal ... ok
-test model::tests::selected_exact_metadata_and_unknowns ... ok
+test model::tests::size_and_time_sort_stable_groups ... ok
 test model::tests::search_relative_and_generation_guards ... ok
 test model::tests::shortcuts_by_focus_and_modifiers ... ok
-test model::tests::size_and_time_sort_stable_groups ... ok
+test model::tests::search_literal ... ok
+test search::bfs_policy_tests::root_policy_matches_only_exact_case_insensitive_directory_paths ... ok
+test search::bfs_policy_tests::users_priority_is_drive_root_and_depth_one_only ... ok
+test search::entries::metadata::tests::fallback_only_optional_flag_unsupported ... ok
 test model::tests::strict_local_shape ... ok
+test search::entries::metadata::tests::bounded_utf16_and_dot_entries ... ok
+test search::entries::metadata::tests::exact_metadata_and_unknown_times ... ok
 test model::tests::strict_saved_toml ... ok
 
-test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src/main.rs (target/debug/build/shell-fm/6b6dcce4f69512e2/out/lite_fm-6b6dcce4f69512e2)
+     Running unittests src/main.rs (target/debug/build/shell-fm/d473bd5c4702926e/out/lite_fm-d473bd5c4702926e)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/deep_search.rs (target/debug/build/shell-fm/65efc3b9cfc2c006/out/deep_search-65efc3b9cfc2c006)
+     Running tests/deep_search.rs (target/debug/build/shell-fm/11e7a5ebf3c92bbe/out/deep_search-11e7a5ebf3c92bbe)
 
-running 9 tests
+running 14 tests
+test exact_drive_root_pruning_policy_can_be_checked_without_scanning_real_root ... ok
 test empty_or_whitespace_query_is_rejected_before_scan ... ok
+test discovery_depth_never_decreases_across_sibling_branches ... ok
 test pre_cancelled_scan_emits_no_hits ... ok
-test supplied_local_policy_is_applied_to_children_and_root ... ok
+test pending_queue_cap_does_not_hide_already_enumerated_shallow_matches ... ok
 test nested_unicode_name_matches_keep_exact_path_and_kind ... ok
-test individual_and_total_path_byte_limits_are_enforced ... ok
+test supplied_local_policy_is_applied_to_children_and_root ... ok
 test symlink_cycles_outside_targets_and_symlink_root_are_never_followed ... ok
-test visited_result_depth_and_stack_limits_bound_traversal ... ok
+test individual_and_total_path_byte_limits_are_enforced ... ok
+test visited_result_depth_and_queue_limits_bound_traversal ... ok
 test cancel_retiring_worker_rejects_new_generation_then_releases_permit ... ok
+test shallow_user_folder_is_found_before_a_large_deeper_branch_exhausts_visits ... ok
+test a_shallow_hit_is_pollable_while_next_directory_validation_is_blocked ... ok
 test drop_does_not_join_worker_and_mailbox_results_remain_bounded ... ok
 
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
 
-     Running unittests src/lib.rs (target/debug/build/shell-platform/89c73058adb0304e/out/shell_platform-89c73058adb0304e)
+     Running unittests src/lib.rs (target/debug/build/shell-platform/6b086efbea3318a9/out/shell_platform-6b086efbea3318a9)
 
-running 24 tests
+running 28 tests
+test guard_protocol::tests::explicit_zero_height_autohide_roundtrips_but_negative_height_fails ... ok
 test edges::tests::reject_zero_or_changed_snapshot_pid ... ok
-test guard_protocol::tests::malformed_and_truncated_frames_never_validate ... ok
-test guard_protocol::tests::fragmented_headers_and_payload_are_exact ... ok
-test pixels::tests::recover_black_white_composites ... ok
-test pixels::tests::pixel_count_is_bounded ... ok
-test pixels::tests::premultiplies_and_transparent_is_zero ... ok
-test pixels::tests::rounded_edges_and_bad_geometry ... ok
-test guard_protocol::tests::coalesced_request_go_and_statuses_keep_exact_boundaries ... ok
 test guard_protocol::tests::bounded_diagnostics_and_lost_active_signal ... ok
-test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
-test policy::tests::handshake_default_primary_only ... ok
+test guard_protocol::tests::coalesced_request_go_and_statuses_keep_exact_boundaries ... ok
+test guard_protocol::tests::malformed_and_truncated_frames_never_validate ... ok
+test pixels::tests::pixel_count_is_bounded ... ok
+test guard_protocol::tests::fragmented_headers_and_payload_are_exact ... ok
 test guard_protocol::tests::old_buffered_peek_failure_is_reproducible_without_windows ... ok
-test topology::tests::physical_changes_require_exit ... ok
+test pixels::tests::premultiplies_and_transparent_is_zero ... ok
+test pixels::tests::recover_black_white_composites ... ok
+test policy::tests::absent_duplicate_or_excess_trays_denied ... ok
+test policy::tests::malformed_protocol_denied ... ok
+test policy::tests::handshake_default_primary_only ... ok
 test policy::tests::secondary_explicit_opt_in ... ok
 test topology::tests::invalid_or_ambiguous_layout_is_not_safe_to_replace ... ok
-test workarea::tests::ambiguous_same_side_or_bad_rect_refused ... ok
+test pixels::tests::rounded_edges_and_bad_geometry ... ok
 test topology::tests::monitor_callback_order_does_not_affect_identity ... ok
-test workarea::tests::physical_heights_at_common_dpi_without_extra_margin ... ok
-test policy::tests::malformed_protocol_denied ... ok
+test workarea::tests::ambiguous_same_side_or_bad_rect_refused ... ok
 test workarea::tests::auto_hide_and_absent_margin ... ok
-test workarea::tests::reclaim_native_bottom_and_add_top_without_leaving_gap ... ok
-test workarea::tests::restore_only_if_still_exact_own_target_and_identity ... ok
+test topology::tests::physical_changes_require_exit ... ok
+test workarea::tests::ordinary_bottom_reserved_preserves_exact_physical_height ... ok
+test workarea::tests::physical_heights_at_common_dpi_without_extra_margin ... ok
 test workarea::tests::preserve_unrelated_other_edges ... ok
+test workarea::tests::restore_only_if_still_exact_own_target_and_identity ... ok
+test workarea::tests::zero_height_is_overlay_with_no_new_reserved_strip ... ok
+test workarea::tests::zero_height_restore_requires_identity_and_hide_evidence ... ok
+test workarea::tests::reclaim_native_bottom_and_add_top_without_leaving_gap ... ok
 test pixels::tests::source_over_keeps_rgba_bounds ... ok
 
-test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
-     Running tests/guard_pipe.rs (target/debug/build/shell-platform/f452ffb28ef4b9a0/out/guard_pipe-f452ffb28ef4b9a0)
+     Running tests/guard_pipe.rs (target/debug/build/shell-platform/99417fb277285706/out/guard_pipe-99417fb277285706)
 
 running 0 tests
 

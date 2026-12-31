@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.1
+
+- Deep Search shallow-first BFS with bounded pending-directory and logical path bytes; report partial when caps or exclusions apply.
+- Native Windows FindFirstFileExW Basic information + LARGE_FETCH where supported, flags=0 fallback for unsupported flags, FindClose ownership, enumerated metadata/exact UTF-16 names.
+- Exact drive-root-only system subtree descent exclusions. Stream hits in discovery order, no automatic final list rebuild; explicit user sort after finish.
+- Dock, guard, auto-hide and audio/BT behavior retained. Windows actual search/runtime speed and RAM require measurement.
+
+## 0.8.0
+
+- Event-only hover/press/active animation, finite accent presets, reduced-motion handling, tighter guarded normal reservation and primary-only auto-hide with zero extra reserve and a bounded 150 ms in-work-area tuck/reveal.
+- Click-only Quick Control calendar/status/audio and optional cached connected Bluetooth battery properties; typed local snapshot Quick Launch.
+- FM duplicate-instance exit status and clear report, preserve checked path startup and existing Deep Search.
+- Recovery snapshot semantics retained, zero-height record validation, feature-gated native APIs and portable tests; Windows reality pending validation.
+
 ## 0.7.2
 
 - Explicit bounded cancellable Deep Search in the native FM: filename/directory search in a selected local folder tree, without full-text reading or index. Typing remains one-level filter.

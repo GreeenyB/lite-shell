@@ -25,6 +25,18 @@ pub enum Theme {
     Light,
     Contrast,
 }
+/// Finite accent choices: no arbitrary brushes or executable config.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Purple,
+    Emerald,
+    Rose,
+    Amber,
+    Slate,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Modules {
@@ -83,8 +95,13 @@ pub enum WindowStyle {
     Labels,
 }
 pub const DEFAULT_CONFIG_TOML: &str = concat!(
-    "# lite-shell 0.7.1 default configuration\n",
+    "# lite-shell 0.8.1 default configuration\n",
     "theme = \"dark\"\n",
+    "accent = \"blue\"\n",
+    "# Auto-hide is applied only in explicit replacement mode.\n",
+    "auto_hide = false\n",
+    "# Short event animations; Windows accessibility can disable them.\n",
+    "animations = true\n",
     "edge = \"bottom\"\n",
     "glass = true\n",
     "layout = \"floating\"\n",
@@ -92,8 +109,10 @@ pub const DEFAULT_CONFIG_TOML: &str = concat!(
     "clock_format = \"hm\"\n",
     "density = \"normal\"\n",
     "quick_launch = false\n",
-    "# Optional status feature; no system status calls while disabled.\n",
+    "# Optional periodic status tile; no periodic probes while disabled.\n",
     "status = false\n",
+    "# Optional Bluetooth battery properties, on-demand flyout only.\n",
+    "bluetooth = false\n",
     "# v0.7 replacement is primary-only; keep false.\nhide_secondary = false\n",
     "# Pins are empty by default; append [[pins]] tables to define trusted executables.\n",
     "[modules]\n",
@@ -115,6 +134,10 @@ pub struct Config {
     /// Only has effect with --replace-bar; never removes native secondary bars by default.
     pub hide_secondary: bool,
     pub theme: Theme,
+    pub accent: Accent,
+    pub auto_hide: bool,
+    pub animations: bool,
+    pub bluetooth: bool,
     pub edge: Edge,
     pub glass: bool,
     pub layout: DockLayout,
@@ -131,6 +154,10 @@ impl Default for Config {
         Self {
             hide_secondary: false,
             theme: Theme::default(),
+            accent: Accent::default(),
+            auto_hide: false,
+            animations: true,
+            bluetooth: false,
             edge: Edge::default(),
             glass: true,
             layout: DockLayout::default(),
@@ -765,6 +792,42 @@ mod v06_dock_tests {
             "glass_mode=true",
         ] {
             assert!(Config::parse(s).is_err(), "{s}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod v08_config_tests {
+    use super::*;
+    #[test]
+    fn finite_accents_and_explicit_optional_modules() {
+        let default = Config::parse(DEFAULT_CONFIG_TOML).unwrap();
+        assert_eq!(default, Config::default());
+        assert_eq!(default.accent, Accent::Blue);
+        assert!(!default.auto_hide && default.animations && !default.bluetooth);
+        for (token, accent) in [
+            ("blue", Accent::Blue),
+            ("purple", Accent::Purple),
+            ("emerald", Accent::Emerald),
+            ("rose", Accent::Rose),
+            ("amber", Accent::Amber),
+            ("slate", Accent::Slate),
+        ] {
+            let c = Config::parse(&format!(
+                "accent='{token}'\nauto_hide=true\nanimations=false\nbluetooth=true"
+            ))
+            .unwrap();
+            assert_eq!(c.accent, accent);
+            assert!(c.auto_hide && !c.animations && c.bluetooth);
+        }
+        for bad in [
+            "accent='#123456'",
+            "accent='random'",
+            "auto_hide='yes'",
+            "animations=1",
+            "bluetooth='auto'",
+        ] {
+            assert!(Config::parse(bad).is_err());
         }
     }
 }

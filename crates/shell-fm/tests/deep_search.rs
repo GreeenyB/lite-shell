@@ -162,14 +162,17 @@ fn symlink_cycles_outside_targets_and_symlink_root_are_never_followed() {
     );
     assert!(summary(&p).progress.skipped >= 3);
     assert_relative_identity(&root, &p.hits);
-    // Explicit symlink root is rejected even if caller validator says OK.
+    // A known symlink root must be rejected BEFORE separate directory policy.
+    fn must_not_validate_blocked(_: &Path) -> io::Result<()> {
+        panic!("known symlink reached the external directory validator")
+    }
     let alias = outside.path().join("alias");
     symlink(root.path(), &alias).unwrap();
     let denied = search::scan(
         &alias,
         "needle",
         SearchLimits::default(),
-        allow,
+        must_not_validate_blocked,
         &AtomicBool::new(false),
     )
     .unwrap();
@@ -208,7 +211,7 @@ fn supplied_local_policy_is_applied_to_children_and_root() {
 }
 
 #[test]
-fn visited_result_depth_and_stack_limits_bound_traversal() {
+fn visited_result_depth_and_queue_limits_bound_traversal() {
     let t = Temp::new();
     for i in 0..24 {
         t.file(&format!("needle-{i:02}.txt"), b"x");
@@ -249,6 +252,9 @@ fn visited_result_depth_and_stack_limits_bound_traversal() {
     assert!(!rels(&p.hits).contains(&PathBuf::from("level1/level2/needle-deep.txt")));
     assert!(summary(&p).limits_hit.depth);
 
+    // BFS queue cap is not the old open-iterator depth cap. A single
+    // pending directory is allowed even down a chain; sibling admission
+    // is tested separately below without assuming ReadDir enumeration order.
     let p = run(
         &t,
         "needle",
@@ -257,8 +263,119 @@ fn visited_result_depth_and_stack_limits_bound_traversal() {
             ..SearchLimits::default()
         },
     );
+    assert!(rels(&p.hits).contains(&PathBuf::from("level1/level2/needle-deep.txt")));
+    assert!(!summary(&p).limits_hit.stack);
+}
+
+#[test]
+fn shallow_user_folder_is_found_before_a_large_deeper_branch_exhausts_visits() {
+    let t = Temp::new();
+    // A small C:-like *temporary fixture*, not the real drive root. Thus the
+    // system-folder skip policy is intentionally not active in this test:
+    // shallow success requires the breadth-first order, not simply pruning.
+    t.dir("Users/Asus/AppData");
+    for i in 0..3500 {
+        t.file(&format!("Windows/WinSxS/deep-{i:04}.dat"), b"");
+    }
+    let p = run(
+        &t,
+        "asus",
+        SearchLimits {
+            max_visited: 64,
+            ..SearchLimits::default()
+        },
+    );
+    assert!(rels(&p.hits).contains(&PathBuf::from("Users").join("Asus")));
+    assert_eq!(summary(&p).progress.policy_skipped, 0);
+    assert!(summary(&p).limits_hit.visited);
+    assert_eq!(summary(&p).reason, StopReason::Limited);
+    assert!(summary(&p).progress.visited <= 64);
+    assert_relative_identity(&t, &p.hits);
+}
+#[test]
+fn discovery_depth_never_decreases_across_sibling_branches() {
+    let t = Temp::new();
+    t.file("needle-root.txt", b"");
+    t.file("needle-a/needle-middle/needle-leaf.txt", b"a");
+    t.file("needle-b/needle-leaf.txt", b"b");
+    t.file("needle-c/unmatched/needle-leaf.txt", b"c");
+    let p = run(&t, "needle", SearchLimits::default());
+    assert_eq!(summary(&p).reason, StopReason::Complete);
+    assert_eq!(p.hits.len(), 8);
+    let levels = p
+        .hits
+        .iter()
+        .map(|h| h.relative_path.components().count())
+        .collect::<Vec<_>>();
+    assert!(
+        levels.windows(2).all(|w| w[0] <= w[1]),
+        "not breadth-first: {levels:?}"
+    );
+    assert_relative_identity(&t, &p.hits);
+}
+#[test]
+fn pending_queue_cap_does_not_hide_already_enumerated_shallow_matches() {
+    let t = Temp::new();
+    for n in ["needle-a", "needle-b", "needle-c"] {
+        t.file(&format!("{n}/nested-needle.txt"), b"x");
+    }
+    t.file("needle-root.txt", b"");
+    let p = run(
+        &t,
+        "needle",
+        SearchLimits {
+            max_stack: 1,
+            ..SearchLimits::default()
+        },
+    );
+    let names = rels(&p.hits);
+    for n in ["needle-a", "needle-b", "needle-c", "needle-root.txt"] {
+        assert!(
+            names.contains(&PathBuf::from(n)),
+            "missing shallow result {n}"
+        );
+    }
+    assert_eq!(
+        p.hits
+            .iter()
+            .filter(|h| h.relative_path.components().count() == 2)
+            .count(),
+        1
+    );
     assert!(summary(&p).limits_hit.stack);
-    assert!(!rels(&p.hits).contains(&PathBuf::from("level1/level2/needle-deep.txt")));
+    assert_eq!(summary(&p).reason, StopReason::Limited);
+    assert!(summary(&p).progress.skipped >= 2);
+    assert_relative_identity(&t, &p.hits);
+}
+#[test]
+fn exact_drive_root_pruning_policy_can_be_checked_without_scanning_real_root() {
+    let exact = [
+        PathBuf::from("$rECYCLE.Bin"),
+        PathBuf::from("System Volume Information"),
+        PathBuf::from("windows").join("WINSXS"),
+        PathBuf::from("Windows").join("Installer"),
+        PathBuf::from("Windows").join("SoftwareDistribution"),
+    ];
+    for relative in exact {
+        assert!(search::root_policy_skip(true, &relative), "{relative:?}");
+        assert!(
+            !search::root_policy_skip(false, &relative),
+            "explicit folder scope must not auto-prune: {relative:?}"
+        );
+    }
+    for relative in [
+        PathBuf::from("Users"),
+        PathBuf::from("Users").join("Asus"),
+        PathBuf::from("MyWindows").join("WinSxS"),
+        PathBuf::from("Windows").join("WinSxS-copy"),
+        PathBuf::from("custom").join("$Recycle.Bin"),
+        PathBuf::from("Windows").join("System32"),
+    ] {
+        assert!(
+            !search::root_policy_skip(true, &relative),
+            "unexpected prune: {relative:?}"
+        );
+    }
 }
 
 #[test]
@@ -385,6 +502,15 @@ fn drain(task: &SearchTask, generation: u64) -> (Vec<SearchHit>, SearchSummary) 
     }
 }
 fn start_retry(generation: u64, root: &Temp, query: &str, limits: SearchLimits) -> SearchTask {
+    start_retry_with(generation, root, query, limits, allow)
+}
+fn start_retry_with(
+    generation: u64,
+    root: &Temp,
+    query: &str,
+    limits: SearchLimits,
+    validator: search::PathValidator,
+) -> SearchTask {
     let until = Instant::now() + Duration::from_secs(3);
     loop {
         match search::start(
@@ -392,10 +518,15 @@ fn start_retry(generation: u64, root: &Temp, query: &str, limits: SearchLimits) 
             root.path().to_owned(),
             query.to_owned(),
             limits,
-            allow,
+            validator,
         ) {
             Ok(task) => return task,
             Err(e) => {
+                assert_eq!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock,
+                    "unexpected worker start error: {e}"
+                );
                 assert!(Instant::now() < until, "worker permit never released: {e}");
                 thread::sleep(Duration::from_millis(10));
             }
@@ -414,14 +545,13 @@ fn cancel_retiring_worker_rejects_new_generation_then_releases_permit() {
     old_root.dir("gate");
     old_root.file("gate/old-needle.txt", b"old");
     fresh_root.file("fresh-needle.txt", b"new");
-    let old = search::start(
+    let old = start_retry_with(
         100,
-        old_root.path().to_owned(),
-        "needle".into(),
+        &old_root,
+        "needle",
         SearchLimits::default(),
         held_validator,
-    )
-    .unwrap();
+    );
     assert_eq!(old.generation(), 100);
     wait_entered();
     old.cancel();
@@ -459,14 +589,13 @@ fn drop_does_not_join_worker_and_mailbox_results_remain_bounded() {
     RELEASE.store(false, Ordering::Release);
     let root = Temp::new();
     root.dir("gate");
-    let old = search::start(
+    let old = start_retry_with(
         200,
-        root.path().to_owned(),
-        "needle".into(),
+        &root,
+        "needle",
         SearchLimits::default(),
         held_validator,
-    )
-    .unwrap();
+    );
     wait_entered();
     let now = Instant::now();
     drop(old);
@@ -502,4 +631,71 @@ fn drop_does_not_join_worker_and_mailbox_results_remain_bounded() {
     assert_eq!(hits.len(), 7);
     assert!(done.limits_hit.results);
     assert_relative_identity(&root, &hits);
+}
+
+// The gate is reached only when the worker begins opening a queued nested
+// directory. BFS has already enumerated the entire root, regardless of its
+// filesystem-specific sibling order. No elapsed-time performance claim:
+// the gate establishes a causal before-completion observation.
+fn stream_validator(p: &Path) -> io::Result<()> {
+    if p.file_name() == Some(OsStr::new("hold")) {
+        ENTERED.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !RELEASE.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn a_shallow_hit_is_pollable_while_next_directory_validation_is_blocked() {
+    let _lock = ASYNC_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _release = ReleaseOnDrop;
+    ENTERED.store(false, Ordering::Release);
+    RELEASE.store(false, Ordering::Release);
+    let root = Temp::new();
+    root.file("shallow-needle.txt", b"shallow");
+    root.file("gate/hold/deep-needle.txt", b"deep");
+    let task = start_retry_with(
+        300,
+        &root,
+        "needle",
+        SearchLimits::default(),
+        stream_validator,
+    );
+    wait_entered();
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut streamed = Vec::new();
+    while !rels(&streamed).contains(&PathBuf::from("shallow-needle.txt")) {
+        assert!(
+            Instant::now() < until,
+            "shallow result not published before blocked directory"
+        );
+        assert!(
+            !task.is_finished(),
+            "the test gate did not keep the scan incomplete"
+        );
+        if let Some(p) = task.poll() {
+            assert_eq!(p.generation, 300);
+            assert!(
+                p.done.is_none(),
+                "final report published before gate release"
+            );
+            streamed.extend(p.hits);
+        }
+        thread::yield_now();
+    }
+    assert!(!rels(&streamed).contains(&PathBuf::from("gate").join("hold").join("deep-needle.txt")));
+    RELEASE.store(true, Ordering::Release);
+    let (rest, done) = drain(&task, 300);
+    streamed.extend(rest);
+    assert_eq!(done.reason, StopReason::Complete);
+    assert_eq!(
+        rels(&streamed),
+        BTreeSet::from([
+            PathBuf::from("shallow-needle.txt"),
+            PathBuf::from("gate").join("hold").join("deep-needle.txt")
+        ])
+    );
+    assert_relative_identity(&root, &streamed);
 }

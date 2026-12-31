@@ -1,3 +1,27 @@
-$ cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app -p shell-fm --features shell-app/status
-   Compiling shell-fm v0.7.2 (<project>/crates/shell-fm)
-    Finished `release` profile [optimized] target(s) in 5.27s
+$ cargo build --locked --offline --release --target x86_64-pc-windows-gnu -p shell-app -p shell-fm --features shell-app/status,shell-app/audio,shell-app/bluetooth
+   Compiling proc-macro2 v1.0.113
+   Compiling quote v1.0.47
+   Compiling windows_x86_64_gnu v0.53.1
+   Compiling windows-link v0.1.3
+   Compiling shell-fm v0.8.1 (<project>/crates/shell-fm)
+   Compiling windows-sys v0.59.0
+   Compiling windows-result v0.3.4
+   Compiling windows-strings v0.3.1
+   Compiling windows-targets v0.53.5
+   Compiling syn v3.0.12
+   Compiling syn v2.0.119
+   Compiling serde_derive v1.0.230
+   Compiling windows-implement v0.59.0
+   Compiling windows-interface v0.59.3
+   Compiling windows-core v0.59.0
+   Compiling windows v0.59.0
+   Compiling shell-platform v0.8.1 (<project>/crates/shell-platform)
+   Compiling serde v1.0.230
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling toml_edit v0.22.27
+   Compiling toml v0.8.23
+   Compiling shell-core v0.8.1 (<project>/crates/shell-core)
+   Compiling shell-bar v0.8.1 (<project>/crates/shell-bar)
+   Compiling shell-app v0.8.1 (<project>/crates/shell-app)
+    Finished `release` profile [optimized] target(s) in 10.85s

@@ -34,6 +34,18 @@ pub fn margin(layout: DockLayout, dpi: u32) -> i32 {
         0
     }
 }
+/// Replacement reserves only the 48-DIP normal row plus two 2-DIP
+/// gaps, avoiding a large unused work-area strip.
+pub fn replacement_gap(layout: DockLayout, dpi: u32) -> i32 {
+    if layout == DockLayout::Floating {
+        scaled(2, dpi).max(1)
+    } else {
+        0
+    }
+}
+pub fn replacement_height(layout: DockLayout, density: Density, dpi: u32) -> i32 {
+    height(density, dpi) + 2 * replacement_gap(layout, dpi)
+}
 /// Neutral COLORREF tint for the intentionally translucent, non-blurred dock.
 pub(crate) fn panel_color(dark: bool) -> u32 {
     if dark {
@@ -59,6 +71,7 @@ pub(crate) fn panel_alpha(dark: bool, y: i32, h: i32) -> u8 {
 pub(crate) fn rim_alpha(y: i32, h: i32) -> u8 {
     gradient(36, 13, y, h)
 }
+#[cfg(test)]
 pub fn pill_alpha(active: bool, hovered: bool) -> u8 {
     if active {
         31
@@ -184,6 +197,31 @@ pub fn geometry(
         top.checked_add(gy)?
     };
     Some((x, y, x.checked_add(width)?, y.checked_add(h)?))
+}
+/// A short in-bounds auto-hide tuck. The dock never moves beyond the
+/// authenticated base work area, including layouts next to another monitor.
+pub fn slide_geometry(
+    bounds: (i32, i32, i32, i32),
+    base: (i32, i32, i32, i32),
+    bottom: bool,
+    dpi: u32,
+    amount: u8,
+) -> Option<(i32, i32, i32, i32)> {
+    let (l, t, r, b) = bounds;
+    let (x, y, right, down) = base;
+    let height = down.checked_sub(y)?;
+    let slack = b.checked_sub(t)?.checked_sub(height)?;
+    if height <= 0 || slack < 0 || x < l || right > r || x >= right || y < t || down > b {
+        return None;
+    }
+    let travel = (8 * dpi.clamp(48, 768) as i32 / 96).max(1).min(slack);
+    let gap = (travel * i32::from(255 - amount) + 127) / 255;
+    let top = if bottom {
+        b.checked_sub(height)?.checked_sub(gap)?
+    } else {
+        t.checked_add(gap)?
+    };
+    Some((x, top, right, top.checked_add(height)?))
 }
 pub fn arrange(width: i32, dpi: u32, c: Content, page: usize) -> (Slots, usize) {
     let m = metrics(c, dpi);
@@ -432,6 +470,25 @@ mod tests {
         assert_eq!(pill_alpha(false, false), 0);
     }
     #[test]
+    fn normal_replacement_reserves_52_dip_or_full_row() {
+        assert_eq!(
+            replacement_height(DockLayout::Floating, Density::Normal, 96),
+            52
+        );
+        assert_eq!(
+            replacement_height(DockLayout::Floating, Density::Normal, 192),
+            104
+        );
+        assert_eq!(
+            replacement_height(DockLayout::Full, Density::Normal, 192),
+            96
+        );
+        assert_eq!(
+            preferred_width(2852, 192, content(), DockLayout::Full, false),
+            2852
+        );
+    }
+    #[test]
     fn actual_2880_by_1800_at_200_percent_geometry_and_controls() {
         let dpi = 192;
         let mut c = content();
@@ -510,5 +567,45 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod slide_tests {
+    use super::*;
+    #[test]
+    fn slide_stays_in_owned_rect_even_next_to_adjacent_monitor() {
+        for bounds in [(0, 0, 2880, 1720), (-1920, -100, 0, 900), (4, 10, 6, 11)] {
+            for dpi in [96, 120, 144, 192, 768] {
+                for bottom in [false, true] {
+                    let base = geometry(bounds, bounds.2 - bounds.0, 96, 0, bottom).unwrap();
+                    let a = slide_geometry(bounds, base, bottom, dpi, 0).unwrap();
+                    let z = slide_geometry(bounds, base, bottom, dpi, 255).unwrap();
+                    assert_eq!((a.0, a.2), (base.0, base.2));
+                    assert_eq!(a.3 - a.1, base.3 - base.1);
+                    assert_eq!(
+                        if bottom { z.3 } else { z.1 },
+                        if bottom { bounds.3 } else { bounds.1 }
+                    );
+                    for t in 0..=255 {
+                        let p = slide_geometry(bounds, base, bottom, dpi, t).unwrap();
+                        assert!(
+                            p.0 >= bounds.0
+                                && p.1 >= bounds.1
+                                && p.2 <= bounds.2
+                                && p.3 <= bounds.3
+                        );
+                        assert_eq!(p.3 - p.1, base.3 - base.1);
+                        assert_eq!((p.0, p.2), (base.0, base.2));
+                    }
+                }
+            }
+        }
+        let bounds = (0, 0, 2880, 1720);
+        let base = geometry(bounds, 640, 96, 4, true).unwrap();
+        let a = slide_geometry(bounds, base, true, 192, 0).unwrap();
+        let z = slide_geometry(bounds, base, true, 192, 255).unwrap();
+        assert_eq!(z.1 - a.1, 16);
+        assert!(slide_geometry(bounds, (-1, 100, 640, 196), true, 192, 0).is_none());
     }
 }

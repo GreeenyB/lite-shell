@@ -1,3 +1,8 @@
 $ cargo clippy --locked --offline --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-    Checking shell-fm v0.7.2 (<project>/crates/shell-fm)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.28s
+    Checking windows-sys v0.59.0
+    Checking shell-core v0.8.1 (<project>/crates/shell-core)
+    Checking shell-platform v0.8.1 (<project>/crates/shell-platform)
+    Checking shell-bar v0.8.1 (<project>/crates/shell-bar)
+    Checking shell-fm v0.8.1 (<project>/crates/shell-fm)
+    Checking shell-app v0.8.1 (<project>/crates/shell-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.55s

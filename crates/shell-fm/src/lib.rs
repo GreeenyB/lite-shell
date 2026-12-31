@@ -124,6 +124,17 @@ pub mod model {
             DirectoryForm::Relative
         })
     }
+    /// A duplicate process must never report a successful new launch. The
+    /// existing session stays untouched; only the new caller gets the error.
+    pub fn ensure_new_instance(already_exists: bool) -> std::io::Result<()> {
+        if already_exists {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "Lite Files is already running in this session. Use its existing window, or close it before starting another folder. No new window was opened.",
+            ));
+        }
+        Ok(())
+    }
     pub fn navigation_events_allowed(ready: bool, programmatic_edit: bool) -> bool {
         ready && !programmatic_edit
     }
@@ -1518,6 +1529,13 @@ path = 'D:\'
                     Ok(DirectoryForm::DriveAbsolute)
                 );
             }
+        }
+        #[test]
+        fn duplicate_reports_a_failed_new_launch() {
+            assert!(ensure_new_instance(false).is_ok());
+            let error = ensure_new_instance(true).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(error.to_string().contains("No new window was opened"));
         }
         #[test]
         fn directory_address_grammar_and_startup_gate() {

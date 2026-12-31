@@ -1,5 +1,8 @@
-lite-shell 0.7.2
-lite-shell 0.7.2
+$ lite-shell --version
+lite-shell 0.8.1
+EXIT 0
+$ lite-shell --help
+lite-shell 0.8.1
   --try                overlay; native taskbar stays visible (default)
   --replace-bar        temporary primary tray replacement; guarded work area
   --restore            restore the running session or perform safe recovery
@@ -9,54 +12,100 @@ lite-shell 0.7.2
   --print-default-config write default TOML to stdout, no GUI
   --help | --version
 Exit using the bar's Exit button or Ctrl+C in its console.
+EXIT 0
+$ lite-shell --print-default-config
+# lite-shell 0.8.1 default configuration
+theme = "dark"
+accent = "blue"
+# Auto-hide is applied only in explicit replacement mode.
+auto_hide = false
+# Short event animations; Windows accessibility can disable them.
+animations = true
+edge = "bottom"
+glass = true
+layout = "floating"
+window_style = "icons"
+clock_format = "hm"
+density = "normal"
+quick_launch = false
+# Optional periodic status tile; no periodic probes while disabled.
+status = false
+# Optional Bluetooth battery properties, on-demand flyout only.
+bluetooth = false
+# v0.7 replacement is primary-only; keep false.
+hide_secondary = false
+# Pins are empty by default; append [[pins]] tables to define trusted executables.
+[modules]
+bar = true
+fm = true
+EXIT 0
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
 Config OK (syntax and schema; no GUI or application launch)
+EXIT 0
+$ lite-shell --check-config <workspace>/lite-shell-v0.8.1/lite-shell.example.toml
 Config OK (syntax and schema; no GUI or application launch)
+EXIT 0
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
+Config OK (syntax and schema; no GUI or application launch)
+EXIT 0
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
+lite-shell: Invalid config: TOML parse error at line 1, column 8
+  |
+1 | accent="arbitrary"
+  |        ^^^^^^^^^^^
+unknown variant `arbitrary`, expected one of `blue`, `purple`, `emerald`, `rose`, `amber`, `slate`
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
+lite-shell: Invalid config: TOML parse error at line 1, column 11
+  |
+1 | auto_hide=1
+  |           ^
+invalid type: integer `1`, expected a boolean
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
+lite-shell: Invalid config: TOML parse error at line 1, column 12
+  |
+1 | animations="yes"
+  |            ^^^^^
+invalid type: string "yes", expected a boolean
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
+lite-shell: Invalid config: TOML parse error at line 1, column 11
+  |
+1 | bluetooth=42
+  |           ^^
+invalid type: integer `42`, expected a boolean
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | position = "top"
+1 | position="bottom"
   | ^^^^^^^^
-unknown field `position`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+unknown field `position`, expected one of `hide_secondary`, `theme`, `accent`, `auto_hide`, `animations`, `bluetooth`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: use top-level edge = "top" or "bottom" (not position). See --print-default-config.
-Invalid config rejected: exit 1
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | clock = "hm"
+1 | clock="hm"
   | ^^^^^
-unknown field `clock`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+unknown field `clock`, expected one of `hide_secondary`, `theme`, `accent`, `auto_hide`, `animations`, `bluetooth`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: use top-level clock_format = "hm", "hms", "ymd-hm" or "dmy-hm" (not clock). See --print-default-config.
-Invalid config rejected: exit 1
+EXIT 1
+$ lite-shell --check-config <workspace>/lite-v081-cli-3la5ojok/settings with spaces.toml
 lite-shell: Invalid config: TOML parse error at line 1, column 1
   |
-1 | unknown_key = "xx"
-  | ^^^^^^^^^^^
-unknown field `unknown_key`, expected one of `hide_secondary`, `theme`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
+1 | foo=1
+  | ^^^
+unknown field `foo`, expected one of `hide_secondary`, `theme`, `accent`, `auto_hide`, `animations`, `bluetooth`, `edge`, `glass`, `layout`, `window_style`, `clock_format`, `density`, `quick_launch`, `status`, `pins`, `modules`
 
 Hint: check the key spelling and section; use --print-default-config for valid settings.
-Invalid config rejected: exit 1
-lite-shell: Invalid config: TOML parse error at line 1, column 10
-  |
-1 | layout = "left"
-  |          ^^^^^^
-unknown variant `left`, expected `floating` or `full`
-
-Invalid config rejected: exit 1
-lite-shell: Invalid config: TOML parse error at line 1, column 16
-  |
-1 | window_style = "wrong"
-  |                ^^^^^^^
-unknown variant `wrong`, expected one of `icons`, `compact`, `labels`
-
-Invalid config rejected: exit 1
-lite-shell: Invalid config: TOML parse error at line 1, column 9
-  |
-1 | glass = "yes"
-  |         ^^^^^
-invalid type: string "yes", expected a boolean
-
-Invalid config rejected: exit 1
-Config OK (syntax and schema; no GUI or application launch)
+EXIT 1
+$ lite-shell --print-default-config --replace-bar
 lite-shell: Choose only one operating mode
+EXIT 1
+$ lite-shell --bogus
 lite-shell: Unknown option "--bogus"; try --help
-CLI smoke PASS; no UI or Windows action executed.
+EXIT 1

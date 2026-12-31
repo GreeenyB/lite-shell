@@ -826,7 +826,7 @@ impl Replacement {
                 "direct work-area replacement is primary-only; set hide_secondary=false",
             ));
         }
-        if !(1..=512).contains(&physical_height) {
+        if !(0..=512).contains(&physical_height) {
             return Err(problem("invalid reservation height"));
         }
         require_pm_v2()?;
@@ -912,11 +912,21 @@ impl Replacement {
         }
         Ok(s)
     }
-    pub fn reserved_bounds(&self) -> (i32, i32, i32, i32) {
+    /// Actual owned strip, absent in explicit zero-height auto-hide mode.
+    /// The caller must not mistake overlay placement bounds for reservation.
+    pub fn reserved_bounds(&self) -> Option<(i32, i32, i32, i32)> {
         self.record
             .as_ref()
             .expect("armed primary reservation")
             .strip()
+    }
+    /// Physical primary rectangle available for dock placement: reserved
+    /// strip in normal mode, reclaimed base area in auto-hide mode.
+    pub fn placement_bounds(&self) -> (i32, i32, i32, i32) {
+        self.record
+            .as_ref()
+            .expect("armed primary reservation")
+            .placement_bounds()
     }
     pub fn healthy(&self) -> bool {
         (unsafe { WaitForSingleObject(self.child.as_raw_handle() as _, 0) == WAIT_TIMEOUT })

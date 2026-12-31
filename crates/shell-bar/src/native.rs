@@ -1,13 +1,15 @@
 //! Native GDI bar. Model updates occur only in the main pump. WndProc reads a
 //! frame snapshot and queues immutable, bounded click identities (never pointers).
 use super::{
+    animation::{blend_color, Motion, SlideMotion, Visual},
     dock::{self, Content},
+    flyout::{Flyout, FlyoutAction, LauncherItem},
     layout::{font_height, format_clock, menu, Item, LaunchSlot, Slots},
     stable_windows, BarModule,
 };
 use shell_core::{
-    Action, ClockFormat, Context, Density, DockLayout, Edge, Event, Module, PinnedApp, Theme,
-    WindowInfo, WindowStyle,
+    Accent, Action, ClockFormat, Context, Density, DockLayout, Edge, Event, Module, PinnedApp,
+    Theme, WindowInfo, WindowStyle,
 };
 use shell_platform::{
     configure_glass, GlassKind, GlassMode, Instance, Replacement, WindowAction, WindowEvents,
@@ -65,6 +67,13 @@ const TIP_REFRESH: u32 = WM_APP + 56;
 const DISPLAY_CHANGE: u32 = WM_APP + 57;
 const TIP_HOVER: u32 = WM_APP + 58;
 const GLASS_OFF: u32 = WM_APP + 59;
+const MOTION_EVENT: u32 = WM_APP + 60;
+const AUTO_ENTER: u32 = WM_APP + 61;
+const AUTO_LEAVE: u32 = WM_APP + 62;
+const AUTO_REVEAL: u32 = WM_APP + 63;
+const MOTION_TIMER: usize = 0x433;
+const AUTO_TIMER: usize = 0x434;
+const SLIDE_TIMER: usize = 0x435;
 const REFRESH: usize = 0x432;
 const HEALTH: usize = 0x431;
 const ICON_CAP: usize = 64;
@@ -90,8 +99,8 @@ struct Colors {
     hover: u32,
     pin_marker: u32,
 }
-fn colors(t: Theme) -> Colors {
-    match t {
+fn colors(t: Theme, accent: Accent) -> Colors {
+    let mut palette = match t {
         Theme::Dark => Colors {
             bg: dock::panel_color(true),
             text: 0xfcfaf6,
@@ -125,7 +134,28 @@ fn colors(t: Theme) -> Colors {
             hover: 0x595959,
             pin_marker: 0xf0f0f0,
         },
+    };
+    if t != Theme::Contrast {
+        // COLORREF BGR; light variants retain saturation/contrast over paper.
+        let color = match (t, accent) {
+            (Theme::Light, Accent::Blue) => 0xc8782c,
+            (Theme::Light, Accent::Purple) => 0xa65a78,
+            (Theme::Light, Accent::Emerald) => 0x638c20,
+            (Theme::Light, Accent::Rose) => 0x7850d2,
+            (Theme::Light, Accent::Amber) => 0x247aa6,
+            (Theme::Light, Accent::Slate) => 0x8c7154,
+            (_, Accent::Blue) => 0xffcd60,
+            (_, Accent::Purple) => 0xffa6c8,
+            (_, Accent::Emerald) => 0xa5e166,
+            (_, Accent::Rose) => 0xaf91ff,
+            (_, Accent::Amber) => 0x66d1ff,
+            (_, Accent::Slate) => 0xdcc9b7,
+        };
+        palette.active_marker = color;
+        palette.pin_marker = blend_color(palette.muted, color, 155);
+        palette.focus = blend_color(palette.bg, color, 78);
     }
+    palette
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -360,6 +390,7 @@ enum Button {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Target {
     None,
+    Clock,
     #[cfg(feature = "status")]
     Status,
     Files,
@@ -591,28 +622,108 @@ fn notify_tip_refresh(h: HWND) {
         TIP_QUEUED.set(false);
     }
 }
+fn hit_at(x: i32, y: i32) -> Option<Target> {
+    if SLIDING.get() {
+        return None;
+    }
+    let inside = FRAME.with(|c| {
+        c.borrow().as_ref().is_some_and(|f| {
+            shell_platform::pixels::rounded_coverage(x, y, f.width, f.height, f.radius) > 0
+        })
+    });
+    if !inside {
+        return None;
+    }
+    PAINTED.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|v| x >= v.left && x < v.right)
+            .map(|v| v.target)
+            .filter(|v| *v != Target::None)
+    })
+}
+fn request_motion(h: HWND) {
+    if !MOTION_QUEUED.replace(true) && unsafe { PostMessageW(h, MOTION_EVENT, 0, 0) } == 0 {
+        MOTION_QUEUED.set(false);
+    }
+}
+fn buttons_down(h: HWND, button: Button, l: LPARAM) {
+    let x = (l as u16) as i16 as i32;
+    let y = ((l as usize >> 16) as u16) as i16 as i32;
+    let target = hit_at(x, y);
+    DOWN_HIT.set(target.map(|t| (button, t)));
+    MOTION_PRESS.set(target);
+    request_motion(h);
+}
+fn system_motion() -> bool {
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut enabled as *mut _ as *mut _,
+            0,
+        ) != 0
+            && enabled != 0
+    }
+}
+fn update_motion(h: HWND, enabled: bool) {
+    MOTION_QUEUED.set(false);
+    let now = Instant::now();
+    let busy = MOTION.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retarget(
+            MOTION_HOVER.get(),
+            MOTION_PRESS.get(),
+            MOTION_ACTIVE.get(),
+            now,
+            enabled,
+        );
+        m.running(now)
+    });
+    unsafe {
+        if busy {
+            if SetTimer(h, MOTION_TIMER, 16, None) == 0 {
+                KillTimer(h, MOTION_TIMER);
+                MOTION.with(|m| {
+                    m.borrow_mut().retarget(
+                        MOTION_HOVER.get(),
+                        MOTION_PRESS.get(),
+                        MOTION_ACTIVE.get(),
+                        now,
+                        false,
+                    )
+                });
+            }
+        } else {
+            KillTimer(h, MOTION_TIMER);
+        }
+        InvalidateRect(h, null(), 0);
+    }
+}
+fn visual_snapshot(f: &Frame) -> Vec<Visual> {
+    // One timestamp for both black/white DIB passes and CPU composition:
+    // alpha recovery must never compare two different animation positions.
+    let now = Instant::now();
+    MOTION.with(|m| {
+        let m = m.borrow();
+        f.tiles
+            .iter()
+            .map(|t| m.visual(t.hit.target, now))
+            .collect()
+    })
+}
 fn track_hover(h: HWND, l: LPARAM) {
     let x = (l as u16) as i16 as i32;
     let y = ((l as usize >> 16) as u16) as i16 as i32;
-    let previous = HOVER_POINT.replace(Some((x, y)));
-    let target_changed = PAINTED.with(|p| {
-        let p = p.borrow();
-        let at = |pt: Option<(i32, i32)>| {
-            pt.and_then(|(x, y)| {
-                if y < 0 {
-                    return None;
-                }
-                p.iter()
-                    .find(|v| x >= v.left && x < v.right)
-                    .map(|v| v.target)
-                    .filter(|v| *v != Target::None)
-            })
-        };
-        at(previous) != at(Some((x, y)))
-    });
-    if target_changed {
+    let entered = HOVER_POINT.replace(Some((x, y))).is_none();
+    let target = hit_at(x, y);
+    if MOTION_HOVER.replace(target) != target {
+        request_motion(h);
+    }
+    if entered && AUTO_ENABLED.get() {
         unsafe {
-            InvalidateRect(h, null(), 0);
+            PostMessageW(h, AUTO_ENTER, 0, 0);
         }
     }
     if !TRACK_LEAVE.get() {
@@ -664,6 +775,18 @@ fn track_hover(h: HWND, l: LPARAM) {
     }
 }
 thread_local! {
+    static MOTION:RefCell<Motion<Target>>=RefCell::new(Motion::default());
+    static MOTION_HOVER:Cell<Option<Target>>=const{Cell::new(None)};
+    static MOTION_PRESS:Cell<Option<Target>>=const{Cell::new(None)};
+    static MOTION_ACTIVE:Cell<Option<Target>>=const{Cell::new(None)};
+    static MOTION_QUEUED:Cell<bool>=const{Cell::new(false)};
+    static DOWN_HIT:Cell<Option<(Button,Target)>>=const{Cell::new(None)};
+    static AUTO_ENABLED:Cell<bool>=const{Cell::new(false)};
+    static SLIDING:Cell<bool>=const{Cell::new(false)};
+    static EDGE_OWNER:Cell<isize>=const{Cell::new(0)};
+    static EDGE_QUEUED:Cell<bool>=const{Cell::new(false)};
+    static EDGE_COLOR:Cell<u32>=const{Cell::new(0x888888)};
+
     static GLASS_ACTIVE:Cell<bool>=const{Cell::new(false)};
     static TIPS:RefCell<Vec<TipCandidate>>=const {RefCell::new(Vec::new())};
     static HOVER_POINT:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
@@ -715,33 +838,29 @@ struct GlassLayer {
     color: u32,
     alpha: u8,
 }
-fn tile_hovered(frame: &Frame, t: &Tile) -> bool {
-    t.hit.target != Target::None
-        && HOVER_POINT
-            .get()
-            .is_some_and(|(x, y)| x >= t.hit.left && x < t.hit.right && y >= 0 && y < frame.height)
-}
-fn glass_layers(frame: &Frame) -> Vec<GlassLayer> {
+fn glass_layers(frame: &Frame, visuals: &[Visual]) -> Vec<GlassLayer> {
     let pad = scale(5, frame.dpi).max(1).min(frame.height / 3);
     let mut layers = Vec::new();
-    for t in &frame.tiles {
-        let hovered = tile_hovered(frame, t);
-        let alpha = dock::pill_alpha(t.active, hovered); // ~.12 and ~.08
+    for (t, v) in frame.tiles.iter().zip(visuals.iter().copied()) {
+        let alpha = v.pill_alpha();
         if alpha == 0 {
             continue;
         }
-        let color = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
+        let color = if v.hover > 0 && matches!(t.kind, Item::Close | Item::CloseWindow) {
             0x5040ff
+        } else if v.active > 0 || v.press > 0 {
+            frame.palette.active_marker
         } else if frame.dark {
             0xffffff
         } else {
             0x172535
         };
+        let dy = v.displacement(frame.dpi);
         layers.push(GlassLayer {
             left: t.hit.left,
             right: t.hit.right,
-            top: pad,
-            bottom: frame.height - pad,
+            top: (pad + dy).max(0),
+            bottom: (frame.height - pad + dy).min(frame.height),
             radius: scale(11, frame.dpi).max(1),
             color,
             alpha,
@@ -988,6 +1107,7 @@ unsafe fn draw_contents(
     f: &Frame,
     collect_tips: bool,
     glass_content: bool,
+    visuals: &[Visual],
 ) -> Vec<TipCandidate> {
     let font = FONT.get();
     let font = if font == 0 {
@@ -1001,35 +1121,35 @@ unsafe fn draw_contents(
     let pens = StrokePens::new(f.dpi, f.palette.text, f.palette.muted);
     let margin = scale(7, f.dpi).max(1);
     let pad = scale(5, f.dpi).min(f.height / 3).max(1);
-    for t in &f.tiles {
+    for (t, v) in f.tiles.iter().zip(visuals.iter().copied()) {
+        let dy = v.displacement(f.dpi);
         let mut rect = RECT {
             left: t.hit.left,
-            top: pad,
+            top: (pad + dy).max(0),
             right: t.hit.right,
-            bottom: f.height - pad,
+            bottom: (f.height - pad + dy).min(f.height),
         };
-        let hovered = tile_hovered(f, t);
-        if !glass_content {
-            let fill = if hovered && matches!(t.kind, Item::Close | Item::CloseWindow) {
-                Some(f.palette.danger)
-            } else if hovered {
-                Some(f.palette.hover)
-            } else if t.active {
-                Some(f.palette.focus)
+        if !glass_content && v.pill_alpha() > 0 {
+            let color = if v.hover > 0 && matches!(t.kind, Item::Close | Item::CloseWindow) {
+                f.palette.danger
+            } else if v.active > 0 || v.press > 0 {
+                f.palette.focus
             } else {
-                None
+                f.palette.hover
             };
-            if let Some(c) = fill {
-                pill(dc, &rect, c, scale(11, f.dpi));
-            }
+            let intensity = v.hover.max(v.press).max(v.active);
+            pill(
+                dc,
+                &rect,
+                blend_color(f.palette.bg, color, intensity),
+                scale(11, f.dpi),
+            );
         }
         if matches!(t.kind, Item::Window(_)) {
-            let w = if t.active {
-                scale(16, f.dpi)
-            } else {
-                scale(3, f.dpi)
-            }
-            .clamp(1, (rect.right - rect.left).max(1));
+            // The running dot interpolates to the accent active pill, then
+            // returns to the dot when focus moves to another live identity.
+            let w = (scale(3, f.dpi) + scale(13, f.dpi) * i32::from(v.active) / 255)
+                .clamp(1, (rect.right - rect.left).max(1));
             let x = rect.left + (rect.right - rect.left - w) / 2;
             let h = scale(3, f.dpi).max(1);
             let line = RECT {
@@ -1041,11 +1161,7 @@ unsafe fn draw_contents(
             pill(
                 dc,
                 &line,
-                if t.active {
-                    f.palette.active_marker
-                } else {
-                    f.palette.muted
-                },
+                blend_color(f.palette.muted, f.palette.active_marker, v.active),
                 h,
             );
         }
@@ -1201,6 +1317,9 @@ fn clear_painted() {
     PAINTED.set(Vec::new());
     TIPS.set(Vec::new());
     HOVER_POINT.set(None);
+    DOWN_HIT.set(None);
+    MOTION_HOVER.set(None);
+    MOTION_PRESS.set(None);
     HOVER_TRACKED.set(None);
     HOVER_READY.set(None);
 }
@@ -1284,9 +1403,10 @@ unsafe fn paint(hwnd: HWND) {
             clear_painted();
             return;
         }
+        let visuals = visual_snapshot(f);
         let mut alpha_result = None;
         if GLASS_ACTIVE.get() {
-            match renderer::glass(dc, w, h, f) {
+            match renderer::glass(dc, w, h, f, &visuals) {
                 Ok(c) => alpha_result = Some(c),
                 Err(e) => {
                     clear_painted();
@@ -1307,10 +1427,19 @@ unsafe fn paint(hwnd: HWND) {
             let brush = GetStockObject(DC_BRUSH) as HBRUSH;
             SetDCBrushColor(dc, f.palette.bg);
             FillRect(dc, &client, brush);
-            draw_contents(dc, f, true, false)
+            draw_contents(dc, f, true, false, &visuals)
         };
+        // Moving HWND positions must not expose stale clickable geometry.
+        if SLIDING.get() {
+            clear_painted();
+            return;
+        }
         // Publish targets only after a successful completed visual frame.
         PAINTED.set(f.tiles.iter().map(|v| v.hit).collect());
+        let hover = HOVER_POINT.get().and_then(|(x, y)| hit_at(x, y));
+        if MOTION_HOVER.replace(hover) != hover {
+            request_motion(hwnd);
+        }
         let changed = TIPS.with(|t| {
             let mut t = t.borrow_mut();
             if *t == clipped {
@@ -1328,24 +1457,13 @@ unsafe fn paint(hwnd: HWND) {
 unsafe fn queue_click(h: HWND, button: Button, l: LPARAM) {
     let x = (l as u16) as i16 as i32;
     let y = ((l as usize >> 16) as u16) as i16 as i32;
-    let inside = FRAME.with(|c| {
-        c.borrow().as_ref().is_some_and(|f| {
-            shell_platform::pixels::rounded_coverage(x, y, f.width, f.height, f.radius) > 0
-        })
-    });
-    if !inside {
-        return;
-    }
-    let hit = PAINTED.with(|p| {
-        p.borrow()
-            .iter()
-            .find(|v| x >= v.left && x < v.right)
-            .map(|v| v.target)
-    });
-    let Some(target) = hit else {
+    let down = DOWN_HIT.replace(None);
+    MOTION_PRESS.set(None);
+    request_motion(h);
+    let Some(target) = hit_at(x, y) else {
         return;
     };
-    if target == Target::None {
+    if down != Some((button, target)) {
         return;
     }
     let queued = HITS.with(|q| {
@@ -1374,6 +1492,18 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             PostMessageW(h, STOP, 0, 0);
             0
         }
+        WM_LBUTTONDOWN => {
+            buttons_down(h, Button::Left, l);
+            0
+        }
+        WM_MBUTTONDOWN => {
+            buttons_down(h, Button::Middle, l);
+            0
+        }
+        WM_RBUTTONDOWN => {
+            buttons_down(h, Button::Right, l);
+            0
+        }
         WM_LBUTTONUP => {
             queue_click(h, Button::Left, l);
             0
@@ -1400,8 +1530,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_MOUSELEAVE => {
             TRACK_LEAVE.set(false);
-            if HOVER_POINT.replace(None).is_some() {
-                InvalidateRect(h, null(), 0);
+            HOVER_POINT.set(None);
+            DOWN_HIT.set(None);
+            MOTION_HOVER.set(None);
+            MOTION_PRESS.set(None);
+            request_motion(h);
+            if AUTO_ENABLED.get() {
+                PostMessageW(h, AUTO_LEAVE, 0, 0);
             }
             HOVER_TRACKED.set(None);
             HOVER_READY.set(None);
@@ -1410,6 +1545,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_SIZE => {
             clear_painted();
+            request_motion(h);
             0
         }
         WM_DWMCOMPOSITIONCHANGED => {
@@ -1441,6 +1577,9 @@ impl Drop for OwnedWindow {
         unsafe {
             KillTimer(self.0, REFRESH);
             KillTimer(self.0, HEALTH);
+            KillTimer(self.0, MOTION_TIMER);
+            KillTimer(self.0, AUTO_TIMER);
+            KillTimer(self.0, SLIDE_TIMER);
             DestroyWindow(self.0);
         }
         FRAME.set(None);
@@ -1456,6 +1595,249 @@ impl Drop for OwnedWindow {
         PAINTED.set(Vec::new());
         HITS.set(VecDeque::new());
     }
+}
+unsafe extern "system" fn edge_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| match m {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_MOUSEMOVE | WM_LBUTTONDOWN => {
+            let owner = EDGE_OWNER.get() as HWND;
+            if !owner.is_null()
+                && !EDGE_QUEUED.replace(true)
+                && PostMessageW(owner, AUTO_REVEAL, 0, 0) == 0
+            {
+                EDGE_QUEUED.set(false);
+            }
+            0
+        }
+        WM_CLOSE | WM_DISPLAYCHANGE => {
+            let owner = EDGE_OWNER.get() as HWND;
+            if !owner.is_null() {
+                PostMessageW(
+                    owner,
+                    if m == WM_CLOSE { STOP } else { DISPLAY_CHANGE },
+                    0,
+                    0,
+                );
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            if !dc.is_null() {
+                let mut r = zeroed();
+                GetClientRect(h, &mut r);
+                SetDCBrushColor(dc, EDGE_COLOR.get());
+                FillRect(dc, &r, GetStockObject(DC_BRUSH) as HBRUSH);
+            }
+            EndPaint(h, &ps);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        _ => DefWindowProcW(h, m, w, l),
+    }))
+    .unwrap_or_else(|_| {
+        let owner = EDGE_OWNER.get() as HWND;
+        if !owner.is_null() {
+            PostMessageW(owner, STOP, 0, 0);
+        }
+        0
+    })
+}
+struct EdgeSensor {
+    hwnd: HWND,
+    expected: Cell<Option<(i32, i32, i32, i32)>>,
+    _class: Class,
+}
+impl EdgeSensor {
+    unsafe fn new(
+        owner: HWND,
+        inst: windows_sys::Win32::Foundation::HINSTANCE,
+        color: u32,
+    ) -> io::Result<Self> {
+        let name = wide("LiteShell.Edge.v01");
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = inst;
+        wc.lpszClassName = name.as_ptr();
+        wc.lpfnWndProc = Some(edge_proc);
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        if RegisterClassW(&wc) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let class = Class(name, inst);
+        EDGE_OWNER.set(owner as isize);
+        EDGE_COLOR.set(color);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            class.0.as_ptr(),
+            wide("LiteShell edge").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        if hwnd.is_null() {
+            EDGE_OWNER.set(0);
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            hwnd,
+            expected: Cell::new(None),
+            _class: class,
+        })
+    }
+    fn show(&self, bounds: (i32, i32, i32, i32), edge: Edge, dpi: u32) -> io::Result<()> {
+        let (l, t, r, b) = bounds;
+        let height = scale(1, dpi).clamp(1, 4);
+        if r <= l || b - t < height {
+            return Err(fail("invalid auto-hide edge region"));
+        }
+        let y = if edge == Edge::Bottom { b - height } else { t };
+        unsafe {
+            if IsWindow(self.hwnd) == 0
+                || SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    l,
+                    y,
+                    r - l,
+                    height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) == 0
+            {
+                return Err(fail("edge sensor could not be positioned"));
+            }
+            let mut actual: RECT = zeroed();
+            if IsWindowVisible(self.hwnd) == 0
+                || GetWindowRect(self.hwnd, &mut actual) == 0
+                || (actual.left, actual.top, actual.right, actual.bottom) != (l, y, r, y + height)
+            {
+                return Err(fail("edge reveal sensor could not be verified"));
+            }
+        }
+        self.expected.set(Some((l, y, r, y + height)));
+        Ok(())
+    }
+    fn hide(&self) -> io::Result<()> {
+        unsafe {
+            ShowWindow(self.hwnd, SW_HIDE);
+            if IsWindow(self.hwnd) == 0 || IsWindowVisible(self.hwnd) != 0 {
+                return Err(fail("edge sensor visibility could not be verified"));
+            }
+        }
+        self.expected.set(None);
+        Ok(())
+    }
+    fn healthy(&self, hidden: bool) -> bool {
+        unsafe {
+            if IsWindow(self.hwnd) == 0 || (IsWindowVisible(self.hwnd) != 0) != hidden {
+                return false;
+            }
+            if !hidden {
+                return self.expected.get().is_none();
+            }
+            let mut rect: RECT = zeroed();
+            GetWindowRect(self.hwnd, &mut rect) != 0
+                && self.expected.get() == Some((rect.left, rect.top, rect.right, rect.bottom))
+        }
+    }
+}
+impl Drop for EdgeSensor {
+    fn drop(&mut self) {
+        EDGE_OWNER.set(0);
+        unsafe {
+            ShowWindow(self.hwnd, SW_HIDE);
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+fn pointer_inside(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.is_null() || IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+        let mut p: POINT = zeroed();
+        let mut r: RECT = zeroed();
+        GetCursorPos(&mut p) != 0
+            && GetWindowRect(hwnd, &mut r) != 0
+            && p.x >= r.left
+            && p.x < r.right
+            && p.y >= r.top
+            && p.y < r.bottom
+            && WindowFromPoint(p) == hwnd
+    }
+}
+fn hide_delay(h: HWND, enabled: bool, delay: u32) -> io::Result<()> {
+    if enabled && unsafe { SetTimer(h, AUTO_TIMER, delay, None) } == 0 {
+        return Err(fail("auto-hide delay timer unavailable"));
+    }
+    Ok(())
+}
+fn clear_hidden_frame(h: HWND) {
+    FRAME.set(None);
+    clear_painted();
+    HITS.set(VecDeque::new());
+    renderer::clear();
+    MOTION.with(|m| {
+        m.borrow_mut()
+            .retarget(None, None, None, Instant::now(), false)
+    });
+    MOTION_ACTIVE.set(None);
+    unsafe {
+        KillTimer(h, MOTION_TIMER);
+    }
+}
+fn begin_slide(h: HWND, slide: &mut Option<SlideMotion>, hiding: bool, enabled: bool) -> bool {
+    if !enabled || unsafe { SetTimer(h, SLIDE_TIMER, 16, None) } == 0 {
+        return false;
+    }
+    *slide = Some(SlideMotion::new(hiding, Instant::now()));
+    SLIDING.set(true);
+    clear_painted();
+    HITS.set(VecDeque::new());
+    true
+}
+fn end_slide(h: HWND, slide: &mut Option<SlideMotion>) {
+    unsafe {
+        KillTimer(h, SLIDE_TIMER);
+    }
+    *slide = None;
+    SLIDING.set(false);
+    clear_painted();
+    HITS.set(VecDeque::new());
+}
+fn finish_auto_hide(h: HWND, slide: &mut Option<SlideMotion>) -> io::Result<()> {
+    end_slide(h, slide);
+    clear_hidden_frame(h);
+    unsafe {
+        ShowWindow(h, SW_HIDE);
+        if IsWindowVisible(h) != 0 {
+            return Err(fail("dock hide could not be verified"));
+        }
+    }
+    Ok(())
+}
+#[allow(clippy::too_many_arguments)]
+fn finish_auto_visible(
+    h: HWND,
+    slide: &mut Option<SlideMotion>,
+    ui: &mut Ui<'_>,
+    c: &Context,
+    edge: Edge,
+    g: &Replacement,
+    s: &EdgeSensor,
+) -> io::Result<()> {
+    end_slide(h, slide);
+    ui.tuck = 0;
+    ui.update(h, c, edge, Some(g))?;
+    ui.move_slide(h, 0)?;
+    s.hide()?;
+    Ok(())
 }
 struct Class(Vec<u16>, windows_sys::Win32::Foundation::HINSTANCE);
 impl Drop for Class {
@@ -1586,6 +1968,19 @@ impl StatusState {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct SlidePlacement {
+    bounds: (i32, i32, i32, i32),
+    base: (i32, i32, i32, i32),
+    bottom: bool,
+    dpi: u32,
+}
+impl SlidePlacement {
+    fn rect(self, amount: u8) -> io::Result<(i32, i32, i32, i32)> {
+        dock::slide_geometry(self.bounds, self.base, self.bottom, self.dpi, amount)
+            .ok_or_else(|| fail("slide outside owned dock bounds"))
+    }
+}
 struct Ui<'a> {
     pins: &'a [PinnedApp],
     palette: Colors,
@@ -1594,14 +1989,13 @@ struct Ui<'a> {
     layout: DockLayout,
     style: WindowStyle,
     shape: Option<(i32, i32, i32)>,
+    auto_hide: bool,
+    tuck: u8,
+    placement: Option<SlidePlacement>,
     dark: bool,
     quick_launch: bool,
     #[cfg(feature = "status")]
     status: Option<Box<StatusState>>,
-    launcher_open: bool,
-    launcher_page: usize,
-    launcher_pages: usize,
-    launcher_until: Option<Instant>,
     icons: IconCache,
     icons_pending: bool,
     page: usize,
@@ -1632,14 +2026,13 @@ impl<'a> Ui<'a> {
             layout,
             style,
             shape: None,
+            auto_hide: false,
+            tuck: 0,
+            placement: None,
             dark,
             quick_launch,
             #[cfg(feature = "status")]
             status: status_enabled.then(|| Box::new(StatusState::new())),
-            launcher_open: false,
-            launcher_page: 0,
-            launcher_pages: 1,
-            launcher_until: None,
             icons: IconCache::default(),
             icons_pending: false,
             page: 0,
@@ -1658,36 +2051,82 @@ impl<'a> Ui<'a> {
         }) {
             self.selection = None;
         }
-        if !(self.quick_launch && (c.state.files_enabled || !self.pins.is_empty()))
-            || self.launcher_until.is_some_and(|t| Instant::now() >= t)
-        {
-            self.launcher_open = false;
+    }
+    fn launcher_items(&self, c: &Context) -> Vec<LauncherItem> {
+        use crate::flyout_model::{clean_label, ITEM_CAP, LABEL_CAP};
+        let mut items = Vec::new();
+        if c.state.files_enabled {
+            items.push(LauncherItem {
+                label: "Files".into(),
+                action: FlyoutAction::Files,
+            });
         }
-        if !self.launcher_open {
-            self.launcher_until = None;
+        for (i, pin) in self
+            .pins
+            .iter()
+            .enumerate()
+            .take(ITEM_CAP.saturating_sub(items.len()))
+        {
+            items.push(LauncherItem {
+                label: clean_label(&pin.label, LABEL_CAP),
+                action: FlyoutAction::Pin { index: i },
+            });
+        }
+        for window in c
+            .state
+            .windows
+            .iter()
+            .take(ITEM_CAP.saturating_sub(items.len()))
+        {
+            items.push(LauncherItem {
+                label: clean_label(&window.title, LABEL_CAP),
+                action: FlyoutAction::Focus {
+                    id: window.id,
+                    pid: window.pid,
+                },
+            });
+        }
+        items
+    }
+    fn control_lines(&self) -> Vec<String> {
+        // Explicit popup opening is allowed to sample system status once
+        // when compiled, even if periodic status display is disabled.
+        #[cfg(feature = "status")]
+        {
+            let status = self
+                .status
+                .as_ref()
+                .map(|s| s.value)
+                .unwrap_or_else(super::status::read_status);
+            let battery = match (status.battery, status.ac) {
+                (super::status::Battery::Level(n), Some(true)) => format!("Battery: {n}% (AC)"),
+                (super::status::Battery::Level(n), _) => format!("Battery: {n}%"),
+                (super::status::Battery::Absent, Some(true)) => "Power: AC / no battery".into(),
+                (super::status::Battery::Absent, _) => "Power: no battery".into(),
+                (super::status::Battery::Unknown, _) => "Battery: unavailable".into(),
+            };
+            let ram = status.ram_used.map_or_else(
+                || "System RAM: unavailable".into(),
+                |n| format!("System RAM used: {n}%"),
+            );
+            vec![battery, ram]
+        }
+        #[cfg(not(feature = "status"))]
+        {
+            Vec::new()
         }
     }
     fn content(&self, c: &Context) -> Content {
-        let launching = self.quick_launch && (c.state.files_enabled || !self.pins.is_empty());
+        let launching = self.quick_launch;
         #[cfg(feature = "status")]
         let status = self.status.is_some();
         #[cfg(not(feature = "status"))]
         let status = false;
         Content {
             files: c.state.files_enabled,
-            pins: if self.launcher_open || !launching {
-                self.pins.len()
-            } else {
-                0
-            },
-            windows: if self.launcher_open {
-                0
-            } else {
-                c.state.windows.len()
-            },
-            launcher: if self.launcher_open {
-                LaunchSlot::Back
-            } else if launching {
+            pins: if launching { 0 } else { self.pins.len() },
+            windows: c.state.windows.len(),
+            launcher: if launching {
                 LaunchSlot::Launch
             } else {
                 LaunchSlot::None
@@ -1695,7 +2134,7 @@ impl<'a> Ui<'a> {
             clock: self.clock_format,
             density: self.density,
             style: self.style,
-            status: status && !self.launcher_open,
+            status,
         }
     }
     fn update(
@@ -1711,7 +2150,9 @@ impl<'a> Ui<'a> {
         }
         let d = dpi(h);
         let bounds = area(guard)?;
-        if guard.is_some() && bounds.3 - bounds.1 < reserve_height(self.layout, d, self.density) {
+        if guard.and_then(|g| g.reserved_bounds()).is_some()
+            && bounds.3 - bounds.1 < reserve_height(self.layout, d, self.density)
+        {
             return Err(fail("reserved work area is smaller than the dock"));
         }
         let gap = effective_gap(self.layout, d, self.density, guard.is_some());
@@ -1734,6 +2175,17 @@ impl<'a> Ui<'a> {
             matches!(edge, Edge::Bottom),
         )
         .ok_or_else(|| fail("primary dock area too small"))?;
+        self.placement = self.auto_hide.then_some(SlidePlacement {
+            bounds,
+            base: target,
+            bottom: edge == Edge::Bottom,
+            dpi: d,
+        });
+        let target = if let Some(placement) = self.placement {
+            placement.rect(self.tuck)?
+        } else {
+            target
+        };
         unsafe {
             let mut current: RECT = zeroed();
             let moved = GetWindowRect(h, &mut current) == 0
@@ -1749,6 +2201,7 @@ impl<'a> Ui<'a> {
                 FRAME.set(None);
                 clear_painted();
                 notify_tip_refresh(h);
+                request_motion(h);
                 // Match the new shaped region before showing or resizing it.
                 if shape_changed {
                     apply_region(h, shape.0, shape.1, shape.2)?;
@@ -1772,6 +2225,34 @@ impl<'a> Ui<'a> {
         self.frame(h, c);
         Ok(())
     }
+    fn move_slide(&mut self, h: HWND, amount: u8) -> io::Result<()> {
+        let (l, t, r, b) = self
+            .placement
+            .ok_or_else(|| fail("missing slide placement"))?
+            .rect(amount)?;
+        self.tuck = amount;
+        unsafe {
+            let mut actual: RECT = zeroed();
+            if IsWindowVisible(h) == 0
+                || GetWindowRect(h, &mut actual) == 0
+                || ((actual.left, actual.top, actual.right, actual.bottom) != (l, t, r, b)
+                    && SetWindowPos(
+                        h,
+                        HWND_TOPMOST,
+                        l,
+                        t,
+                        r - l,
+                        b - t,
+                        SWP_NOACTIVATE | SWP_NOSIZE,
+                    ) == 0)
+                || GetWindowRect(h, &mut actual) == 0
+                || (actual.left, actual.top, actual.right, actual.bottom) != (l, t, r, b)
+            {
+                return Err(fail("dock slide position could not be verified"));
+            }
+        }
+        Ok(())
+    }
     fn frame(&mut self, h: HWND, c: &Context) {
         let (w, height) = dims(h);
         let d = dpi(h);
@@ -1790,49 +2271,23 @@ impl<'a> Ui<'a> {
         let (slots, pages): (Slots, usize) = if let Some(s) = menu_slots {
             (s, self.pages)
         } else {
-            dock::arrange(
-                w,
-                d,
-                self.content(c),
-                if self.launcher_open {
-                    self.launcher_page
-                } else {
-                    self.page
-                },
-            )
+            dock::arrange(w, d, self.content(c), self.page)
         };
-        if self.launcher_open {
-            self.launcher_page = self.launcher_page.min(pages.saturating_sub(1));
-            self.launcher_pages = pages;
-        } else {
-            self.page = self.page.min(pages.saturating_sub(1));
-            self.pages = pages;
-        }
+        self.page = self.page.min(pages.saturating_sub(1));
+        self.pages = pages;
         let foreground = unsafe { GetForegroundWindow() } as isize;
         let mut budget = ICONS_PER_FRAME;
         let mut extractions = 1usize;
         let mut visible = 0;
         self.icons_pending = false;
         let mut tiles = Vec::new();
-        let mut labels = if self.launcher_open {
-            Vec::new()
-        } else {
-            BarModule.render(&c.state).labels
-        };
+        let mut labels = BarModule.render(&c.state).labels;
         for (left, right, kind) in slots {
             let mut icon = None;
             let mut active = false;
             let (target, label) = match kind {
                 Item::Files => (Target::Files, "Open files".into()),
-                Item::Launcher => (
-                    Target::LaunchMenu,
-                    if self.launcher_open {
-                        "Back"
-                    } else {
-                        "Quick launch"
-                    }
-                    .into(),
-                ),
+                Item::Launcher => (Target::LaunchMenu, "Quick launch".into()),
                 Item::Pin(i) => {
                     let Some(pin) = self.pins.get(i) else {
                         continue;
@@ -1866,7 +2321,7 @@ impl<'a> Ui<'a> {
                     )
                 }
                 Item::Next => (Target::More, "More windows / pins".into()),
-                Item::Clock => (Target::None, c.state.clock.clone()),
+                Item::Clock => (Target::Clock, c.state.clock.clone()),
                 #[cfg(feature = "status")]
                 Item::Status => (
                     Target::Status,
@@ -1915,6 +2370,10 @@ impl<'a> Ui<'a> {
                     None
                 },
             });
+        }
+        let active = tiles.iter().find(|t| t.active).map(|t| t.hit.target);
+        if MOTION_ACTIVE.replace(active) != active {
+            request_motion(h);
         }
         FRAME.set(Some(Frame {
             tiles,
@@ -1999,21 +2458,35 @@ fn work_area() -> io::Result<(i32, i32, i32, i32)> {
 }
 fn area(guard: Option<&Replacement>) -> io::Result<(i32, i32, i32, i32)> {
     if let Some(g) = guard {
-        Ok(g.reserved_bounds())
+        Ok(g.placement_bounds())
     } else {
         work_area()
     }
 }
 fn effective_gap(layout: DockLayout, dpi: u32, density: Density, reserved: bool) -> i32 {
-    let margin = dock::margin(layout, dpi);
     if reserved {
-        margin.min((512 - scaled(dpi, density)) / 2)
+        dock::replacement_gap(layout, dpi).min((512 - scaled(dpi, density)) / 2)
     } else {
-        margin
+        dock::margin(layout, dpi)
     }
 }
 fn reserve_height(layout: DockLayout, dpi: u32, density: Density) -> i32 {
-    (scaled(dpi, density) + 2 * effective_gap(layout, dpi, density, true)).clamp(1, 512)
+    dock::replacement_height(layout, density, dpi).clamp(1, 512)
+}
+fn flyout_anchor(h: HWND, target: Target) -> io::Result<RECT> {
+    unsafe {
+        let mut r: RECT = zeroed();
+        if GetWindowRect(h, &mut r) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let point = PAINTED.with(|m| m.borrow().iter().find(|v| v.target == target).copied());
+        if let Some(p) = point {
+            let left = r.left;
+            r.left = left + p.left;
+            r.right = left + p.right;
+        }
+        Ok(r)
+    }
 }
 #[allow(clippy::too_many_arguments)] // explicit startup options, no hidden global config
 pub fn run(
@@ -2031,6 +2504,10 @@ pub fn run(
     glass: bool,
     layout: DockLayout,
     window_style: WindowStyle,
+    accent: Accent,
+    auto_hide: bool,
+    animations: bool,
+    bluetooth: bool,
 ) -> io::Result<()> {
     let mut module = BarModule;
     let mut c = Context::default();
@@ -2094,7 +2571,7 @@ pub fn run(
         let hooks = WindowEvents::install(h as isize)?;
         let mut ui = Ui::new(
             pins,
-            colors(theme),
+            colors(theme, accent),
             clock_format,
             density,
             quick_launch,
@@ -2104,6 +2581,20 @@ pub fn run(
             dark,
         );
         let mut tips = Tips::default();
+        let auto_hide = auto_hide && replace;
+        AUTO_ENABLED.set(auto_hide);
+        ui.auto_hide = auto_hide;
+        SLIDING.set(false);
+        let mut slide: Option<SlideMotion> = None;
+        let mut motion_enabled = animations && system_motion();
+        let sensor = if auto_hide {
+            Some(EdgeSensor::new(h, inst, ui.palette.active_marker)?)
+        } else {
+            None
+        };
+        let mut hidden = false;
+        let mut popup: Option<Flyout> = None;
+        let mut popup_target: Option<Target> = None;
         refresh_windows(&mut c, &mut ui);
         if !replace {
             ui.update(h, &c, edge, None)?;
@@ -2115,7 +2606,11 @@ pub fn run(
         // the watchdog restores its exact work-area snapshot and native taskbar.
         let bottom = matches!(edge, Edge::Bottom);
         let mut current_dpi = dpi(h);
-        let reserved_height = reserve_height(layout, current_dpi, density);
+        let reserved_height = if auto_hide {
+            0
+        } else {
+            reserve_height(layout, current_dpi, density)
+        };
         // The watchdog owns SPI_SETWORKAREA and exact recovery of both
         // previous work area and tray visibility. No second reservation API.
         let guard = if replace {
@@ -2128,7 +2623,16 @@ pub fn run(
                 return Err(fail("replacement topology changed before reservation"));
             }
             if replace {
-                ui.update(h, &c, edge, guard.as_ref())?;
+                let g = guard
+                    .as_ref()
+                    .ok_or_else(|| fail("missing replacement watchdog"))?;
+                if g.reserved_bounds().is_none() != auto_hide {
+                    return Err(fail("watchdog reservation mode mismatch"));
+                }
+                ui.update(h, &c, edge, Some(g))?;
+                if auto_hide {
+                    hide_delay(h, true, 850)?;
+                }
             }
             let mut msg = zeroed();
             loop {
@@ -2139,9 +2643,192 @@ pub fn run(
                 if r == 0 {
                     break;
                 }
+                if popup.is_some() {
+                    let (handled, action, gone) = {
+                        let p = popup.as_mut().expect("present flyout");
+                        let handled = p.handle_message(&msg);
+                        let action = p.take_action();
+                        if action.is_some() {
+                            p.close();
+                        }
+                        (handled, action, !p.is_open())
+                    };
+                    if let Some(action) = action {
+                        let result = match action {
+                            FlyoutAction::Files if c.state.files_enabled => files(theme, glass),
+                            FlyoutAction::Pin { index } => ui
+                                .pins
+                                .get(index)
+                                .ok_or_else(|| fail("stale pin selection"))
+                                .and_then(|p| shell_platform::launch_pinned(&p.path, &p.args)),
+                            FlyoutAction::Focus { id, pid }
+                                if c.state.windows.iter().any(|w| w.id == id && w.pid == pid) =>
+                            {
+                                if SetTimer(h, REFRESH, 65, None) == 0 {
+                                    return Err(io::Error::last_os_error());
+                                }
+                                shell_platform::window_action(id, pid, WindowAction::Restore)
+                            }
+                            _ => Err(fail("launcher selection is no longer eligible")),
+                        };
+                        if let Err(e) = result {
+                            eprintln!("launcher: {e}");
+                            ui.notice(&mut c, "App err");
+                        }
+                        if !hidden && slide.is_none() {
+                            ui.update(h, &c, edge, guard.as_ref())?;
+                        }
+                    }
+                    if gone {
+                        popup = None;
+                        popup_target = None;
+                        if auto_hide && !hidden {
+                            hide_delay(h, true, 350)?;
+                        }
+                    }
+                    if handled {
+                        continue;
+                    }
+                }
                 if msg.hwnd == h {
                     match msg.message {
                         STOP => break,
+                        MOTION_EVENT => {
+                            update_motion(h, motion_enabled && !hidden);
+                            continue;
+                        }
+                        WM_TIMER if msg.wParam == MOTION_TIMER => {
+                            let now = Instant::now();
+                            let running = MOTION.with(|a| {
+                                let mut a = a.borrow_mut();
+                                a.settle(now);
+                                a.running(now)
+                            });
+                            if !running || hidden {
+                                KillTimer(h, MOTION_TIMER);
+                            }
+                            if !hidden {
+                                InvalidateRect(h, null(), 0);
+                            }
+                            continue;
+                        }
+                        AUTO_ENTER => {
+                            if auto_hide {
+                                KillTimer(h, AUTO_TIMER);
+                                // Reentry cancels hiding, but the newly shown dock is
+                                // already under the edge pointer during reveal. Let that
+                                // bounded reveal finish rather than snapping every show.
+                                if slide.as_ref().is_some_and(SlideMotion::hiding) {
+                                    let g = guard
+                                        .as_ref()
+                                        .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                                    let s = sensor
+                                        .as_ref()
+                                        .ok_or_else(|| fail("missing edge sensor"))?;
+                                    finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                    hidden = false;
+                                }
+                            }
+                            continue;
+                        }
+                        AUTO_LEAVE => {
+                            if auto_hide && !hidden && slide.is_none() {
+                                hide_delay(h, true, 220)?;
+                            }
+                            continue;
+                        }
+                        AUTO_REVEAL => {
+                            EDGE_QUEUED.set(false);
+                            if auto_hide
+                                && (hidden || slide.as_ref().is_some_and(SlideMotion::hiding))
+                            {
+                                let g = guard
+                                    .as_ref()
+                                    .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                                let s =
+                                    sensor.as_ref().ok_or_else(|| fail("missing edge sensor"))?;
+                                if !g.healthy() || !s.healthy(true) {
+                                    return Err(fail("auto-hide edge cannot be verified"));
+                                }
+                                if hidden {
+                                    // Start at the owned edge, without showing beyond it.
+                                    // A timer failure or reduced motion takes the instant path.
+                                    if begin_slide(h, &mut slide, false, motion_enabled) {
+                                        ui.tuck = 255;
+                                        ui.update(h, &c, edge, Some(g))?;
+                                        ui.move_slide(h, 255)?;
+                                    } else {
+                                        finish_auto_visible(
+                                            h, &mut slide, &mut ui, &c, edge, g, s,
+                                        )?;
+                                        hide_delay(h, true, 850)?;
+                                    }
+                                } else {
+                                    // Edge reentry cancels a pending hide.
+                                    finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                    hide_delay(h, true, 850)?;
+                                }
+                                hidden = false;
+                            }
+                            continue;
+                        }
+                        WM_TIMER if msg.wParam == SLIDE_TIMER => {
+                            let Some(moving) = slide.as_ref() else {
+                                KillTimer(h, SLIDE_TIMER);
+                                continue;
+                            };
+                            let g = guard
+                                .as_ref()
+                                .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                            let s = sensor.as_ref().ok_or_else(|| fail("missing edge sensor"))?;
+                            if !g.healthy() || !s.healthy(true) || dpi(h) != current_dpi {
+                                return Err(fail("slide ownership changed; restoring taskbar"));
+                            }
+                            let now = Instant::now();
+                            if moving.hiding() && pointer_inside(h) {
+                                finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                hidden = false;
+                                hide_delay(h, true, 350)?;
+                            } else if moving.running(now) {
+                                ui.move_slide(h, moving.amount(now))?;
+                            } else if moving.hiding() {
+                                ui.move_slide(h, 255)?;
+                                finish_auto_hide(h, &mut slide)?;
+                                hidden = true;
+                            } else {
+                                finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                hidden = false;
+                                hide_delay(h, true, 850)?;
+                            }
+                            continue;
+                        }
+                        WM_TIMER if msg.wParam == AUTO_TIMER => {
+                            KillTimer(h, AUTO_TIMER);
+                            if auto_hide
+                                && !hidden
+                                && slide.is_none()
+                                && popup.as_ref().is_none_or(|p| !p.is_open())
+                                && ui.selection.is_none()
+                                && !pointer_inside(h)
+                            {
+                                let g = guard
+                                    .as_ref()
+                                    .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                                let s =
+                                    sensor.as_ref().ok_or_else(|| fail("missing edge sensor"))?;
+                                if !g.healthy() || g.reserved_bounds().is_some() {
+                                    return Err(fail("auto-hide work area ownership changed"));
+                                }
+                                // Independent verified reveal target before any motion/hide.
+                                s.show(g.placement_bounds(), edge, dpi(h))?;
+                                tips.hide();
+                                if !begin_slide(h, &mut slide, true, motion_enabled) {
+                                    finish_auto_hide(h, &mut slide)?;
+                                    hidden = true;
+                                }
+                            }
+                            continue;
+                        }
                         CHANGE => {
                             if SetTimer(h, REFRESH, 65, None) == 0 {
                                 return Err(io::Error::last_os_error());
@@ -2151,8 +2838,18 @@ pub fn run(
                         WM_TIMER if msg.wParam == REFRESH => {
                             KillTimer(h, REFRESH);
                             hooks.acknowledge();
+                            let had_selection = ui.selection.is_some();
                             refresh_windows(&mut c, &mut ui);
-                            ui.update(h, &c, edge, guard.as_ref())?;
+                            if !hidden && slide.is_none() {
+                                ui.update(h, &c, edge, guard.as_ref())?;
+                                if auto_hide
+                                    && had_selection
+                                    && ui.selection.is_none()
+                                    && !popup.as_ref().is_some_and(|p| p.is_open())
+                                {
+                                    hide_delay(h, true, 220)?;
+                                }
+                            }
                             continue;
                         }
                         WM_TIMER if msg.wParam == HEALTH => {
@@ -2161,6 +2858,11 @@ pub fn run(
                             }
                             if guard.as_ref().is_some_and(|g| !g.healthy()) {
                                 return Err(fail("watchdog stopped; closing replacement"));
+                            }
+                            if let Some(s) = sensor.as_ref() {
+                                if !s.healthy(hidden || slide.is_some()) {
+                                    return Err(fail("edge reveal window lost; restoring taskbar"));
+                                }
                             }
                             let t = if let Some((_, label)) =
                                 ui.notice.filter(|(until, _)| Instant::now() < *until)
@@ -2174,24 +2876,18 @@ pub fn run(
                             if expired {
                                 ui.selection = None;
                             }
-                            let launcher_expired = ui.launcher_open
-                                && ui.launcher_until.is_some_and(|t| Instant::now() >= t);
-                            if launcher_expired {
-                                ui.launcher_open = false;
-                                ui.launcher_until = None;
+                            if expired && auto_hide && !hidden {
+                                hide_delay(h, true, 220)?;
                             }
                             #[cfg(feature = "status")]
                             let status_changed =
                                 ui.status.as_mut().is_some_and(|status| status.refresh());
                             #[cfg(not(feature = "status"))]
                             let status_changed = false;
-                            if expired
-                                || launcher_expired
-                                || ui.icons_pending
-                                || c.state.clock != t
-                                || status_changed
-                            {
-                                c.state.clock = t;
+                            let redraw =
+                                expired || ui.icons_pending || c.state.clock != t || status_changed;
+                            c.state.clock = t;
+                            if redraw && !hidden && slide.is_none() {
                                 ui.update(h, &c, edge, guard.as_ref())?;
                             }
                             module
@@ -2200,8 +2896,10 @@ pub fn run(
                             continue;
                         }
                         TIP_HOVER => {
-                            if let Some(expected) = HOVER_READY.replace(None) {
-                                tips.show(h, expected);
+                            if !hidden && slide.is_none() {
+                                if let Some(expected) = HOVER_READY.replace(None) {
+                                    tips.show(h, expected);
+                                }
                             }
                             continue;
                         }
@@ -2212,33 +2910,64 @@ pub fn run(
                         }
                         GLASS_OFF => {
                             glass_off(h, dark)?;
-                            ui.update(h, &c, edge, guard.as_ref())?;
+                            if slide.is_some() {
+                                let g = guard
+                                    .as_ref()
+                                    .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                                let s =
+                                    sensor.as_ref().ok_or_else(|| fail("missing edge sensor"))?;
+                                finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                hidden = false;
+                                hide_delay(h, true, 350)?;
+                            } else if !hidden {
+                                ui.update(h, &c, edge, guard.as_ref())?;
+                            }
                             continue;
                         }
                         REPOSITION | DISPLAY_CHANGE => {
+                            let d = dpi(h);
                             if replace
                                 && (msg.message == DISPLAY_CHANGE
+                                    || d != current_dpi
                                     || guard.as_ref().is_some_and(|g| !g.healthy()))
                             {
                                 return Err(fail(
-                                    "display/work area changed: replacement stopped; restart",
+                                    "display/DPI/work area changed: replacement stopped; restart",
                                 ));
+                            }
+                            if let Some(mut p) = popup.take() {
+                                p.close();
+                                popup_target = None;
                             }
                             tips.hide();
-                            let d = dpi(h);
-                            if replace && reserve_height(layout, d, density) != reserved_height {
-                                return Err(fail(
-                                    "DPI changed reserved height: replacement restored; restart",
-                                ));
+                            motion_enabled = animations && system_motion();
+                            if slide.is_some() {
+                                let g = guard
+                                    .as_ref()
+                                    .ok_or_else(|| fail("missing auto-hide watchdog"))?;
+                                let s =
+                                    sensor.as_ref().ok_or_else(|| fail("missing edge sensor"))?;
+                                finish_auto_visible(h, &mut slide, &mut ui, &c, edge, g, s)?;
+                                hidden = false;
                             }
+                            update_motion(h, motion_enabled && !hidden);
                             if current_dpi != d {
                                 current_dpi = d;
                                 font.set(d, density);
                             }
-                            ui.update(h, &c, edge, guard.as_ref())?;
+                            if !hidden {
+                                ui.update(h, &c, edge, guard.as_ref())?;
+                            }
+                            if auto_hide && !hidden {
+                                hide_delay(h, true, 350)?;
+                            }
                             continue;
                         }
                         CLICK => {
+                            if hidden || slide.is_some() {
+                                HITS.set(VecDeque::new());
+                                continue;
+                            }
                             tips.hide();
                             let Some((button, target)) = HITS.with(|q| q.borrow_mut().pop_front())
                             else {
@@ -2249,34 +2978,108 @@ pub fn run(
                             let mut refresh_after_action = false;
                             match (button, target) {
                                 (Button::Left, Target::Exit) => index = Some(1),
-                                (Button::Left, Target::Files) => {
-                                    ui.launcher_open = false;
-                                    index = Some(0);
+                                (Button::Left, Target::Files) => index = Some(0),
+                                (Button::Left, Target::LaunchMenu) if ui.quick_launch => {
+                                    let toggle = popup.as_ref().is_some_and(|p| p.is_open())
+                                        && popup_target == Some(target);
+                                    if let Some(mut p) = popup.take() {
+                                        p.close();
+                                    }
+                                    popup_target = None;
+                                    ui.selection = None;
+                                    if !toggle {
+                                        match flyout_anchor(h, target).and_then(|anchor| {
+                                            Flyout::launcher(
+                                                h,
+                                                anchor,
+                                                theme,
+                                                accent,
+                                                ui.launcher_items(&c),
+                                            )
+                                        }) {
+                                            Ok(p) => {
+                                                popup = Some(p);
+                                                popup_target = Some(target);
+                                                KillTimer(h, AUTO_TIMER);
+                                            }
+                                            Err(e) => {
+                                                eprintln!("quick launch: {e}");
+                                                ui.notice(&mut c, "App err");
+                                            }
+                                        }
+                                    } else if auto_hide {
+                                        hide_delay(h, true, 350)?;
+                                    }
                                 }
-                                (Button::Left, Target::LaunchMenu) => {
-                                    if ui.quick_launch
-                                        && (c.state.files_enabled || !ui.pins.is_empty())
-                                    {
-                                        ui.launcher_open = !ui.launcher_open;
-                                        ui.launcher_page = 0;
-                                        ui.selection = None;
-                                        ui.launcher_until = ui
-                                            .launcher_open
-                                            .then(|| Instant::now() + Duration::from_secs(12));
+                                (Button::Left, Target::Clock) => {
+                                    let toggle = popup.as_ref().is_some_and(|p| p.is_open())
+                                        && popup_target == Some(target);
+                                    if let Some(mut p) = popup.take() {
+                                        p.close();
+                                    }
+                                    popup_target = None;
+                                    if !toggle {
+                                        match flyout_anchor(h, target).and_then(|anchor| {
+                                            Flyout::control(
+                                                h,
+                                                anchor,
+                                                theme,
+                                                accent,
+                                                ui.control_lines(),
+                                                bluetooth,
+                                            )
+                                        }) {
+                                            Ok(p) => {
+                                                popup = Some(p);
+                                                popup_target = Some(target);
+                                                KillTimer(h, AUTO_TIMER);
+                                            }
+                                            Err(e) => {
+                                                eprintln!("quick control: {e}");
+                                                ui.notice(&mut c, "Control err");
+                                            }
+                                        }
+                                    } else if auto_hide {
+                                        hide_delay(h, true, 350)?;
+                                    }
+                                }
+                                #[cfg(feature = "status")]
+                                (Button::Left, Target::Status) => {
+                                    let toggle = popup.as_ref().is_some_and(|p| p.is_open())
+                                        && popup_target == Some(target);
+                                    if let Some(mut p) = popup.take() {
+                                        p.close();
+                                    }
+                                    popup_target = None;
+                                    if !toggle {
+                                        match flyout_anchor(h, target).and_then(|anchor| {
+                                            Flyout::control(
+                                                h,
+                                                anchor,
+                                                theme,
+                                                accent,
+                                                ui.control_lines(),
+                                                bluetooth,
+                                            )
+                                        }) {
+                                            Ok(p) => {
+                                                popup = Some(p);
+                                                popup_target = Some(target);
+                                                KillTimer(h, AUTO_TIMER);
+                                            }
+                                            Err(e) => {
+                                                eprintln!("quick control: {e}");
+                                                ui.notice(&mut c, "Control err");
+                                            }
+                                        }
+                                    } else if auto_hide {
+                                        hide_delay(h, true, 350)?;
                                     }
                                 }
                                 (Button::Left, Target::More) => {
-                                    if ui.launcher_open {
-                                        ui.launcher_page =
-                                            (ui.launcher_page + 1) % ui.launcher_pages.max(1);
-                                        ui.launcher_until =
-                                            Some(Instant::now() + Duration::from_secs(12));
-                                    } else {
-                                        ui.page = (ui.page + 1) % ui.pages.max(1);
-                                    }
+                                    ui.page = (ui.page + 1) % ui.pages.max(1)
                                 }
                                 (Button::Left, Target::Pin(i)) => {
-                                    ui.launcher_open = false;
                                     if let Some(p) = ui.pins.get(i) {
                                         if let Err(e) =
                                             shell_platform::launch_pinned(&p.path, &p.args)
@@ -2318,7 +3121,6 @@ pub fn run(
                                             ))
                                         .max(1);
                                         if menu(width, dpi(h), density).is_some() {
-                                            ui.launcher_open = false;
                                             ui.selection = Some(Selection {
                                                 id,
                                                 until: Instant::now() + Duration::from_secs(8),
@@ -2328,7 +3130,12 @@ pub fn run(
                                         }
                                     }
                                 }
-                                (Button::Left, Target::Cancel) => ui.selection = None,
+                                (Button::Left, Target::Cancel) => {
+                                    ui.selection = None;
+                                    if auto_hide {
+                                        hide_delay(h, true, 350)?;
+                                    }
+                                }
                                 (Button::Left, Target::WindowCommand(id, action)) => {
                                     // Only a still-live strip for this exact painted target
                                     // can request a close, minimize or restore operation.
@@ -2396,8 +3203,15 @@ pub fn run(
             }
             Ok(())
         })();
+        if let Some(mut p) = popup.take() {
+            p.close();
+        }
         tips.hide();
+        KillTimer(h, MOTION_TIMER);
+        KillTimer(h, AUTO_TIMER);
+        end_slide(h, &mut slide);
         ShowWindow(h, SW_HIDE);
+        drop(sensor);
         let restore = if let Some(g) = guard {
             g.finish()
         } else {

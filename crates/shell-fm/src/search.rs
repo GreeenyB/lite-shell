@@ -1,9 +1,13 @@
-//! Explicit, bounded, filename-only deep search. Native UI uses start() and
+//! Explicit, bounded, breadth-first, filename-only deep search. Native UI uses start() and
 //! never joins a worker. No indexer, service, content reads, or network walk.
 use crate::model::{ordinary, Kind};
+#[path = "search_entries.rs"]
+mod entries;
 use std::{
+    collections::VecDeque,
+    ffi::OsStr,
     fmt,
-    fs::{self, Metadata, ReadDir},
+    fs::{self, Metadata},
     io,
     path::{Component, Path, PathBuf},
     sync::{
@@ -20,8 +24,9 @@ const MAX_VISITED: usize = 100_000;
 const MAX_RESULTS: usize = 2000;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_TOTAL_PATH_BYTES: usize = 4 * 1024 * 1024;
-const MAX_STACK: usize = 64;
+const MAX_STACK: usize = 1024;
 
+/// Additional directory-only policy, invoked after independent ancestry checks.
 pub type PathValidator = fn(&Path) -> io::Result<()>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,10 +37,12 @@ pub struct SearchLimits {
     pub max_results: usize,
     /// Logical bytes in an individual absolute or relative OS path.
     pub max_path_bytes: usize,
-    /// Cumulative admitted result-path bytes plus logical root/stack/current path bytes.
+    /// Cumulative admitted result-path bytes plus logical root, pending,
+    /// active directory/iterator, and candidate path bytes.
     /// This is not a measurement of process memory.
     pub max_total_path_bytes: usize,
-    /// Number of simultaneously open directory iterators, including the root.
+    /// Pending directory queue count (legacy API field name). BFS opens
+    /// exactly one directory iterator at a time, independent of this cap.
     pub max_stack: usize,
 }
 impl Default for SearchLimits {
@@ -46,7 +53,7 @@ impl Default for SearchLimits {
             max_results: 500,
             max_path_bytes: 4096,
             max_total_path_bytes: 2 * 1024 * 1024,
-            max_stack: 64,
+            max_stack: 512,
         }
     }
 }
@@ -90,7 +97,7 @@ impl LimitFlags {
             (self.results, "results"),
             (self.path_bytes, "individual path bytes"),
             (self.total_path_bytes, "total path bytes"),
-            (self.stack, "open directories"),
+            (self.stack, "queued directories"),
         ]
         .into_iter()
         .filter_map(|(hit, name)| hit.then_some(name))
@@ -108,6 +115,9 @@ pub struct SearchProgress {
     pub skipped: u64,
     /// Failed validation/metadata/directory operations; a subset of skips except root errors.
     pub errors: u64,
+    /// Exact system subtrees not entered on a selected Windows drive root.
+    /// This is a subset of skipped; the directory entry itself can match.
+    pub policy_skipped: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
@@ -221,6 +231,94 @@ fn validate_lexical_root(root: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+/// True only for an exact ordinary Windows drive root, never a folder
+/// whose last component merely has a system-looking name.
+fn is_drive_root(root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut c = root.components();
+        matches!(c.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(v) if v.is_ascii_alphabetic()))
+            && c.next() == Some(Component::RootDir)
+            && c.next().is_none()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        false
+    }
+}
+/// Skip descent only on these exact relative directory paths for an explicit
+/// drive-root scan. Match the directory name before this check. Starting
+/// inside such a directory, or finding a same-name directory elsewhere,
+/// does not use this policy. Pure component check, no filesystem access.
+pub fn root_policy_skip(drive_root: bool, relative: &Path) -> bool {
+    if !drive_root {
+        return false;
+    }
+    let mut c = relative.components();
+    let Some(Component::Normal(first)) = c.next() else {
+        return false;
+    };
+    match (c.next(), c.next()) {
+        (None, None) => {
+            first.eq_ignore_ascii_case("$Recycle.Bin")
+                || first.eq_ignore_ascii_case("System Volume Information")
+        }
+        (Some(Component::Normal(second)), None) if first.eq_ignore_ascii_case("Windows") => {
+            ["WinSxS", "Installer", "SoftwareDistribution"]
+                .iter()
+                .any(|n| second.eq_ignore_ascii_case(*n))
+        }
+        _ => false,
+    }
+}
+fn promote_users(drive_root: bool, depth: usize, name: &OsStr) -> bool {
+    drive_root && depth == 0 && name.eq_ignore_ascii_case("Users")
+}
+/// Name is already validated as one ordinary component. Compute joined
+/// logical bytes before allocating the candidate PathBuf. Recheck actual
+/// cost after joining (handles platform separator normalization safely).
+fn candidate_cost(parent: &Path, parent_cost: usize, name: &OsStr) -> Option<usize> {
+    #[cfg(windows)]
+    let separator = {
+        use std::os::windows::ffi::OsStrExt;
+        if parent
+            .as_os_str()
+            .encode_wide()
+            .last()
+            .is_some_and(|c| c == 47 || c == 92)
+        {
+            0
+        } else {
+            2
+        }
+    };
+    #[cfg(unix)]
+    let separator = {
+        use std::os::unix::ffi::OsStrExt;
+        if parent.as_os_str().as_bytes().last() == Some(&b'/') {
+            0
+        } else {
+            1
+        }
+    };
+    #[cfg(not(any(windows, unix)))]
+    let separator = {
+        if parent
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::MAIN_SEPARATOR)
+        {
+            0
+        } else {
+            4
+        }
+    };
+    parent_cost
+        .checked_add(separator)?
+        .checked_add(path_bytes(Path::new(name)))
+}
 /// Actual drive-type check is performed only by the worker, before metadata.
 fn validate_local_volume(root: &Path) -> io::Result<()> {
     #[cfg(windows)]
@@ -268,19 +366,20 @@ fn check_request(root: &Path, query: &str, limits: SearchLimits) -> io::Result<S
     }
     Ok(q)
 }
-fn reparse_or_symlink(meta: &Metadata) -> bool {
+fn blocked_directory(meta: &Metadata) -> bool {
     let link = meta.file_type().is_symlink();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        link || meta.file_attributes() & 0x400 != 0
+        link || entries::blocked_attributes(meta.file_attributes())
     }
     #[cfg(not(windows))]
     link
 }
-/// Full-chain lstat before a directory is opened; never follow a known
-/// symlink, junction or reparse point. The caller performs its own native
-/// safety check first, including drive type and ordinary ancestors.
+/// Full-chain lstat before a directory is opened; reject any known symlink,
+/// junction, reparse, device, offline or recall ancestor before invoking the
+/// additional policy. The native iterator rechecks the leaf immediately
+/// before enumeration. This is not an adversarial filesystem sandbox.
 fn safe_directory(
     path: &Path,
     validator: PathValidator,
@@ -297,8 +396,6 @@ fn safe_directory(
         }
     };
     check()?;
-    validator(path)?;
-    check()?;
     let mut here = PathBuf::new();
     let mut last = None;
     for part in path.components() {
@@ -311,8 +408,8 @@ fn safe_directory(
                 }
             }
             let md = fs::symlink_metadata(&here)?;
-            if reparse_or_symlink(&md) {
-                return Err(invalid("Symlink or reparse directory not followed."));
+            if blocked_directory(&md) {
+                return Err(invalid("Blocked or reparse directory not followed."));
             }
             if !md.is_dir() {
                 return Err(invalid("Search path is not a real directory."));
@@ -320,14 +417,16 @@ fn safe_directory(
             last = Some(md);
         }
     }
-    last.ok_or_else(|| invalid("No local directory metadata."))
+    let last = last.ok_or_else(|| invalid("No local directory metadata."))?;
+    check()?;
+    validator(path)?;
+    check()?;
+    Ok(last)
 }
-struct Frame {
-    // ReadDir retains its own directory path/OS handle. Track its logical
-    // absolute path bytes even though its internal allocation is OS-specific.
-    iter: ReadDir,
+struct Pending {
+    path: PathBuf,
     depth: usize,
-    path_bytes: usize,
+    cost: usize,
 }
 fn short_error(error: impl fmt::Display) -> String {
     error.to_string().chars().take(240).collect()
@@ -372,14 +471,13 @@ fn run_scan(
         flags.path_bytes = true;
         return finish(progress, StopReason::Limited, flags, None);
     }
+    // Retain immutable root plus one pending root path. A second logical
+    // active-directory copy is budgeted before opening an iterator below.
     if exceeds(limits.max_total_path_bytes, &[root_cost, root_cost]) {
         flags.total_path_bytes = true;
         return finish(progress, StopReason::Limited, flags, None);
     }
-    if let Err(e) = validate_lexical_root(root)
-        .and_then(|_| validate_local_volume(root))
-        .and_then(|_| safe_directory(root, validator, cancel))
-    {
+    if let Err(e) = validate_lexical_root(root).and_then(|_| validate_local_volume(root)) {
         if stopped(cancel) {
             return finish(progress, StopReason::Cancelled, flags, None);
         }
@@ -391,226 +489,307 @@ fn run_scan(
             Some(short_error(e)),
         );
     }
-    if stopped(cancel) {
-        return finish(progress, StopReason::Cancelled, flags, None);
-    }
-    let first = match fs::read_dir(root) {
-        Ok(iter) => iter,
-        Err(e) => {
-            if stopped(cancel) {
-                return finish(progress, StopReason::Cancelled, flags, None);
-            }
-            progress.errors += 1;
-            return finish(progress, StopReason::IoError, flags, Some(short_error(e)));
-        }
-    };
-    let mut stack = vec![Frame {
-        iter: first,
+    let drive_root = is_drive_root(root);
+    let mut pending = VecDeque::from([Pending {
+        path: root.to_owned(),
         depth: 0,
-        path_bytes: root_cost,
-    }];
-    let mut stack_bytes = root_cost;
+        cost: root_cost,
+    }]);
+    let mut pending_bytes = root_cost;
+    // Result paths remain charged for the entire scan, including paths
+    // already drained into the GUI. Polling never frees admission budget.
     let mut result_bytes = 0usize;
 
-    // Iterative DFS retains at most one directory iterator per depth and
-    // never collects a directory's entire children or follows links.
-    while !stack.is_empty() {
+    // FIFO BFS: enumerate all shallow folders before deeper descendants.
+    // Pending entries are only local paths+depth, NOT open OS handles.
+    // Exactly one iterator exists in the outer loop's lexical scope.
+    'walk: while let Some(folder) = pending.pop_front() {
+        pending_bytes -= folder.cost;
         if stopped(cancel) {
             break;
         }
         if progress.visited >= limits.max_visited as u64 {
-            // At the cap we deliberately do not fetch another entry just
-            // to detect EOF. Completion cannot be guaranteed beyond it.
             flags.visited = true;
             break;
         }
-        let (depth, next) = {
-            let frame = stack.last_mut().expect("nonempty DFS stack");
-            (frame.depth, frame.iter.next())
-        };
-        let Some(next) = next else {
-            if let Some(frame) = stack.pop() {
-                stack_bytes -= frame.path_bytes;
-            }
-            continue;
-        };
-        progress.visited += 1;
-        if stopped(cancel) {
-            publish(None, progress);
-            break;
-        }
-        let entry = match next {
-            Ok(entry) => entry,
-            Err(_) => {
-                skip(&mut progress, true);
-                publish(None, progress);
-                continue;
-            }
-        };
-        let name = entry.file_name();
-        if !ordinary(&name) {
-            skip(&mut progress, false);
-            publish(None, progress);
-            continue;
-        }
-        let path = entry.path();
-        let cost = path_bytes(&path);
-        if cost > limits.max_path_bytes {
-            flags.path_bytes = true;
-            skip(&mut progress, false);
-            publish(None, progress);
-            continue;
-        }
+        let active_cost = folder.cost;
+        // Account current PathBuf plus a logical iterator/validation path
+        // while open. Windows backend need not physically retain that path;
+        // the conservative ledger also covers the portable ReadDir backend.
         if exceeds(
             limits.max_total_path_bytes,
-            &[root_cost, stack_bytes, result_bytes, cost],
+            &[
+                root_cost,
+                pending_bytes,
+                active_cost,
+                active_cost,
+                result_bytes,
+            ],
         ) {
             flags.total_path_bytes = true;
             skip(&mut progress, false);
             publish(None, progress);
-            break;
-        }
-        if stopped(cancel) {
-            publish(None, progress);
-            break;
-        }
-        // Cheap final-component type check prevents contacting the caller
-        // validator for a known symlink. DirEntry::file_type does not follow links.
-        let ty = match entry.file_type() {
-            Ok(ty) => ty,
-            Err(_) => {
-                skip(&mut progress, true);
-                publish(None, progress);
-                continue;
-            }
-        };
-        if ty.is_symlink() {
-            skip(&mut progress, false);
-            publish(None, progress);
+            // Keep visiting already-admitted, potentially shorter paths.
             continue;
         }
-        if stopped(cancel) {
-            publish(None, progress);
-            break;
-        }
-        if validator(&path).is_err() {
+        // Validate root/local volume and every opened directory's ancestry.
+        // Never walk a queued reparse/symlink replacement. No per-file
+        // metadata call on Windows; snapshot entry attrs are returned by
+        // the enumeration backend, and the UI separately revalidates every
+        // selected result at action time. Same-user path races remain
+        // outside the guarantee of an adversarial filesystem sandbox.
+        if let Err(e) = safe_directory(&folder.path, validator, cancel) {
+            if stopped(cancel) {
+                break;
+            }
+            if folder.depth == 0 {
+                progress.errors += 1;
+                return finish(
+                    progress,
+                    StopReason::RootRejected,
+                    flags,
+                    Some(short_error(e)),
+                );
+            }
             skip(&mut progress, true);
             publish(None, progress);
             continue;
         }
         if stopped(cancel) {
-            publish(None, progress);
             break;
         }
-        let md = match fs::symlink_metadata(&path) {
-            Ok(md) => md,
-            Err(_) => {
+        let mut iter = match entries::read_dir(&folder.path) {
+            Ok(iter) => iter,
+            Err(e) => {
+                if stopped(cancel) {
+                    break;
+                }
+                if folder.depth == 0 {
+                    progress.errors += 1;
+                    return finish(progress, StopReason::IoError, flags, Some(short_error(e)));
+                }
                 skip(&mut progress, true);
                 publish(None, progress);
                 continue;
             }
         };
-        if reparse_or_symlink(&md) || (!md.is_dir() && !md.is_file()) {
-            skip(&mut progress, false);
-            publish(None, progress);
-            continue;
-        }
-        let directory = md.is_dir();
-        // Case-insensitive filename/folder-name contains, never file contents.
-        if name.to_string_lossy().to_lowercase().contains(needle) {
-            let Ok(rel) = path.strip_prefix(root) else {
+        loop {
+            if stopped(cancel) {
+                break 'walk;
+            }
+            if progress.visited >= limits.max_visited as u64 {
+                // Don't fetch an extra entry just to detect EOF at the cap.
+                flags.visited = true;
+                break 'walk;
+            }
+            let Some(next) = iter.next() else {
+                break;
+            };
+            progress.visited += 1;
+            if stopped(cancel) {
+                publish(None, progress);
+                break 'walk;
+            }
+            let entry = match next {
+                Ok(entry) => entry,
+                Err(_) => {
+                    skip(&mut progress, true);
+                    publish(None, progress);
+                    continue;
+                }
+            };
+            let name = entry.name;
+            // Backend marks every reparse, symlink or unsupported special
+            // entry as blocked. Never descend or emit these as safe results.
+            if entry.is_reparse || !ordinary(&name) {
+                skip(&mut progress, false);
+                publish(None, progress);
+                continue;
+            }
+            let directory = entry.is_dir;
+            let promote = directory
+                && folder.depth < limits.max_depth
+                && promote_users(drive_root, folder.depth, &name);
+            let Some(predicted) = candidate_cost(&folder.path, active_cost, &name) else {
+                flags.path_bytes = true;
                 skip(&mut progress, false);
                 publish(None, progress);
                 continue;
             };
-            let rel_cost = path_bytes(rel);
-            if rel_cost > limits.max_path_bytes {
+            if predicted > limits.max_path_bytes {
                 flags.path_bytes = true;
                 skip(&mut progress, false);
                 publish(None, progress);
-            } else {
-                if exceeds(
-                    limits.max_total_path_bytes,
-                    &[root_cost, stack_bytes, result_bytes, cost, rel_cost],
-                ) {
-                    flags.total_path_bytes = true;
+                continue;
+            }
+            let no_room = exceeds(
+                limits.max_total_path_bytes,
+                &[
+                    root_cost,
+                    pending_bytes,
+                    active_cost,
+                    active_cost,
+                    result_bytes,
+                    predicted,
+                ],
+            );
+            let queue_full = pending.len() >= limits.max_stack;
+            // Drive-root Users may be moved ahead of other depth-1 folders.
+            // If that same-depth queue filled first, evict exactly one tail
+            // only when its released bytes admit Users. Never reorder
+            // across depths or silently remove a user-visible result.
+            if promote && (queue_full || no_room) {
+                let evict = pending.back().is_some_and(|tail| {
+                    tail.depth == folder.depth + 1
+                        && !exceeds(
+                            limits.max_total_path_bytes,
+                            &[
+                                root_cost,
+                                pending_bytes - tail.cost,
+                                active_cost,
+                                active_cost,
+                                result_bytes,
+                                predicted,
+                            ],
+                        )
+                });
+                if evict {
+                    let tail = pending.pop_back().expect("checked queue tail");
+                    pending_bytes -= tail.cost;
+                    flags.stack |= queue_full;
+                    flags.total_path_bytes |= no_room;
                     skip(&mut progress, false);
-                    publish(None, progress);
-                    break;
-                }
-                if stopped(cancel) {
-                    publish(None, progress);
-                    break;
-                }
-                result_bytes += rel_cost;
-                progress.matches += 1;
-                publish(
-                    Some(SearchHit {
-                        relative_path: rel.to_path_buf(),
-                        kind: if directory { Kind::Dir } else { Kind::File },
-                        size: (!directory).then_some(md.len()),
-                        modified: md.modified().ok(),
-                    }),
-                    progress,
-                );
-                if progress.matches >= limits.max_results as u64 {
-                    flags.results = true;
-                    break;
                 }
             }
-        }
-        if directory {
-            if depth >= limits.max_depth {
-                flags.depth = true;
-                skip(&mut progress, false);
-            } else if stack.len() >= limits.max_stack {
-                flags.stack = true;
-                skip(&mut progress, false);
-            } else if exceeds(
+            if exceeds(
                 limits.max_total_path_bytes,
-                &[root_cost, stack_bytes, result_bytes, cost, cost],
+                &[
+                    root_cost,
+                    pending_bytes,
+                    active_cost,
+                    active_cost,
+                    result_bytes,
+                    predicted,
+                ],
             ) {
-                // The current PathBuf and the new ReadDir's retained path
-                // coexist until this iteration ends. Account both before
-                // opening the iterator; no transient logical over-budget.
                 flags.total_path_bytes = true;
                 skip(&mut progress, false);
                 publish(None, progress);
-                break;
-            } else {
-                if stopped(cancel) {
-                    publish(None, progress);
-                    break;
-                }
-                // Revalidate full ancestry and actual directory metadata as
-                // close as possible to opening the next iterator. The path
-                // can still be swapped by a concurrent same-user process;
-                // this is not an adversarial filesystem sandbox.
-                match safe_directory(&path, validator, cancel) {
-                    Ok(_) if !stopped(cancel) => match fs::read_dir(&path) {
-                        Ok(iter) => {
-                            stack_bytes += cost;
-                            stack.push(Frame {
-                                iter,
-                                depth: depth + 1,
-                                path_bytes: cost,
-                            });
-                        }
-                        Err(_) => skip(&mut progress, true),
-                    },
-                    Ok(_) => {}
-                    Err(_) if stopped(cancel) => {}
-                    Err(_) => skip(&mut progress, true),
+                continue;
+            }
+            let path = folder.path.join(&name);
+            let cost = path_bytes(&path);
+            if cost > limits.max_path_bytes {
+                flags.path_bytes = true;
+                skip(&mut progress, false);
+                publish(None, progress);
+                continue;
+            }
+            if exceeds(
+                limits.max_total_path_bytes,
+                &[
+                    root_cost,
+                    pending_bytes,
+                    active_cost,
+                    active_cost,
+                    result_bytes,
+                    cost,
+                ],
+            ) {
+                flags.total_path_bytes = true;
+                skip(&mut progress, false);
+                publish(None, progress);
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                skip(&mut progress, false);
+                publish(None, progress);
+                continue;
+            };
+            // Match the directory itself BEFORE considering whether its
+            // subtree can be queued or omitted by the system-root policy.
+            // Queue exhaustion must not hide an otherwise valid shallow hit.
+            if name.to_string_lossy().to_lowercase().contains(needle) {
+                let rel_cost = path_bytes(relative);
+                if rel_cost > limits.max_path_bytes {
+                    flags.path_bytes = true;
+                    skip(&mut progress, false);
+                } else if exceeds(
+                    limits.max_total_path_bytes,
+                    &[
+                        root_cost,
+                        pending_bytes,
+                        active_cost,
+                        active_cost,
+                        result_bytes,
+                        cost,
+                        rel_cost,
+                    ],
+                ) {
+                    flags.total_path_bytes = true;
+                    skip(&mut progress, false);
+                } else {
+                    if stopped(cancel) {
+                        publish(None, progress);
+                        break 'walk;
+                    }
+                    result_bytes += rel_cost;
+                    progress.matches += 1;
+                    publish(
+                        Some(SearchHit {
+                            relative_path: relative.to_path_buf(),
+                            kind: if directory { Kind::Dir } else { Kind::File },
+                            size: (!directory).then_some(entry.size),
+                            modified: entry.modified,
+                        }),
+                        progress,
+                    );
+                    if progress.matches >= limits.max_results as u64 {
+                        flags.results = true;
+                        break 'walk;
+                    }
                 }
             }
+            if directory {
+                if root_policy_skip(drive_root, relative) {
+                    progress.policy_skipped += 1;
+                    skip(&mut progress, false);
+                } else if folder.depth >= limits.max_depth {
+                    flags.depth = true;
+                    skip(&mut progress, false);
+                } else if pending.len() >= limits.max_stack {
+                    flags.stack = true;
+                    skip(&mut progress, false);
+                    // Continue this directory and all admitted FIFO entries.
+                } else if stopped(cancel) {
+                    publish(None, progress);
+                    break 'walk;
+                } else {
+                    // Move the candidate into the queue without cloning:
+                    // its path was already charged above. Opening it later
+                    // rechecks the entire budget plus iterator copy.
+                    pending_bytes += cost;
+                    let next = Pending {
+                        path,
+                        depth: folder.depth + 1,
+                        cost,
+                    };
+                    if promote {
+                        pending.push_front(next);
+                    } else {
+                        pending.push_back(next);
+                    }
+                }
+            }
+            publish(None, progress);
         }
-        publish(None, progress);
+        // No next directory is opened until this iterator has been dropped.
+        drop(iter);
     }
-    // Dropping the stack releases all outstanding ReadDir handles.
-    drop(stack);
+    drop(pending);
     let reason = if stopped(cancel) {
         StopReason::Cancelled
-    } else if flags.any() {
+    } else if flags.any() || progress.policy_skipped > 0 {
         StopReason::Limited
     } else {
         StopReason::Complete
@@ -647,6 +826,7 @@ struct Counters {
     matches: AtomicU64,
     skipped: AtomicU64,
     errors: AtomicU64,
+    policy_skipped: AtomicU64,
 }
 impl Counters {
     fn store(&self, p: SearchProgress) {
@@ -654,15 +834,19 @@ impl Counters {
         self.matches.store(p.matches, Ordering::Release);
         self.skipped.store(p.skipped, Ordering::Release);
         self.errors.store(p.errors, Ordering::Release);
+        self.policy_skipped
+            .store(p.policy_skipped, Ordering::Release);
     }
     fn load(&self) -> SearchProgress {
         let matches = self.matches.load(Ordering::Acquire);
         let errors = self.errors.load(Ordering::Acquire);
+        let policy_skipped = self.policy_skipped.load(Ordering::Acquire);
         SearchProgress {
             visited: self.visited.load(Ordering::Acquire).max(matches),
             matches,
-            skipped: self.skipped.load(Ordering::Acquire),
+            skipped: self.skipped.load(Ordering::Acquire).max(policy_skipped),
             errors,
+            policy_skipped,
         }
     }
 }
@@ -698,7 +882,7 @@ impl Drop for Permit {
     }
 }
 /// One active recursive worker per process. A cancelled worker can retire
-/// only when synchronous local ReadDir/metadata I/O returns; no GUI join.
+/// only when synchronous local enumeration/metadata I/O returns; no GUI join.
 pub struct SearchTask {
     generation: u64,
     shared: Arc<Shared>,
@@ -822,5 +1006,44 @@ mod windows_request_tests {
         assert!(check_request(Path::new(r"\server\share"), "AppData", limits).is_err());
         assert!(check_request(Path::new(r"\\server\share"), "AppData", limits).is_err());
         assert!(check_request(Path::new(r"\\?\C:\"), "AppData", limits).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bfs_policy_tests {
+    use super::*;
+    #[test]
+    fn root_policy_matches_only_exact_case_insensitive_directory_paths() {
+        assert!(root_policy_skip(true, Path::new("$rEcYcLe.BiN")));
+        assert!(root_policy_skip(
+            true,
+            Path::new("system volume INFORMATION")
+        ));
+        for child in ["winsxs", "INSTALLER", "SoftwareDistribution"] {
+            assert!(root_policy_skip(true, &Path::new("wInDoWs").join(child)));
+            assert!(!root_policy_skip(true, &Path::new("Other").join(child)));
+            assert!(!root_policy_skip(false, &Path::new("Windows").join(child)));
+            assert!(!root_policy_skip(
+                true,
+                &Path::new("Folder").join("Windows").join(child)
+            ));
+        }
+        assert!(!root_policy_skip(true, Path::new("WinSxS")));
+        assert!(!root_policy_skip(false, Path::new("$Recycle.Bin")));
+        assert!(!root_policy_skip(
+            true,
+            &Path::new("$Recycle.Bin").join("child")
+        ));
+        assert!(!root_policy_skip(
+            true,
+            &Path::new("Users").join("Asus").join("$Recycle.Bin")
+        ));
+    }
+    #[test]
+    fn users_priority_is_drive_root_and_depth_one_only() {
+        assert!(promote_users(true, 0, OsStr::new("uSeRs")));
+        assert!(!promote_users(true, 1, OsStr::new("Users")));
+        assert!(!promote_users(false, 0, OsStr::new("Users")));
+        assert!(!promote_users(true, 0, OsStr::new("Users-old")));
     }
 }

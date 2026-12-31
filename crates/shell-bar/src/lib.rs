@@ -258,6 +258,8 @@ fn stable_windows(
     fresh
 }
 #[cfg(any(windows, test))]
+mod animation;
+#[cfg(any(windows, test))]
 mod composite;
 #[cfg(any(windows, test))]
 mod dock;
@@ -585,3 +587,10 @@ mod tests {
         assert_eq!(seen, (0..29).collect::<Vec<_>>());
     }
 }
+
+#[cfg(windows)]
+mod flyout;
+#[cfg(any(windows, test))]
+mod flyout_model;
+#[cfg(any(windows, test))]
+mod system_flyout_backend;

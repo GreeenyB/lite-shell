@@ -1,18 +1,22 @@
 $ cargo test --locked --offline -p shell-fm --all-features --test deep_search
-   Compiling shell-fm v0.7.2 (<project>/crates/shell-fm)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
-     Running tests/deep_search.rs (target/debug/build/shell-fm/65efc3b9cfc2c006/out/deep_search-65efc3b9cfc2c006)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running tests/deep_search.rs (target/debug/build/shell-fm/11e7a5ebf3c92bbe/out/deep_search-11e7a5ebf3c92bbe)
 
-running 9 tests
+running 14 tests
+test discovery_depth_never_decreases_across_sibling_branches ... ok
 test empty_or_whitespace_query_is_rejected_before_scan ... ok
-test pre_cancelled_scan_emits_no_hits ... ok
+test exact_drive_root_pruning_policy_can_be_checked_without_scanning_real_root ... ok
 test nested_unicode_name_matches_keep_exact_path_and_kind ... ok
+test pre_cancelled_scan_emits_no_hits ... ok
+test pending_queue_cap_does_not_hide_already_enumerated_shallow_matches ... ok
 test symlink_cycles_outside_targets_and_symlink_root_are_never_followed ... ok
-test supplied_local_policy_is_applied_to_children_and_root ... ok
 test individual_and_total_path_byte_limits_are_enforced ... ok
-test visited_result_depth_and_stack_limits_bound_traversal ... ok
+test supplied_local_policy_is_applied_to_children_and_root ... ok
+test visited_result_depth_and_queue_limits_bound_traversal ... ok
+test a_shallow_hit_is_pollable_while_next_directory_validation_is_blocked ... ok
 test cancel_retiring_worker_rejects_new_generation_then_releases_permit ... ok
+test shallow_user_folder_is_found_before_a_large_deeper_branch_exhausts_visits ... ok
 test drop_does_not_join_worker_and_mailbox_results_remain_bounded ... ok
 
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 

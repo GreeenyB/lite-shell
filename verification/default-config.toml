@@ -1,5 +1,10 @@
-# lite-shell 0.7.1 default configuration
+# lite-shell 0.8.1 default configuration
 theme = "dark"
+accent = "blue"
+# Auto-hide is applied only in explicit replacement mode.
+auto_hide = false
+# Short event animations; Windows accessibility can disable them.
+animations = true
 edge = "bottom"
 glass = true
 layout = "floating"
@@ -7,8 +12,10 @@ window_style = "icons"
 clock_format = "hm"
 density = "normal"
 quick_launch = false
-# Optional status feature; no system status calls while disabled.
+# Optional periodic status tile; no periodic probes while disabled.
 status = false
+# Optional Bluetooth battery properties, on-demand flyout only.
+bluetooth = false
 # v0.7 replacement is primary-only; keep false.
 hide_secondary = false
 # Pins are empty by default; append [[pins]] tables to define trusted executables.

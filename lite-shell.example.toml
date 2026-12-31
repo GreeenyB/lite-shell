@@ -1,4 +1,10 @@
 theme = "dark"
+# blue, purple, emerald, rose, amber, slate
+accent = "blue"
+# Only --replace-bar; --try stays a visible overlay.
+auto_hide = false
+# Event-only animation; accessibility settings take precedence.
+animations = true
 edge = "bottom"
 # Native backdrop where OS and alpha support permit; opaque fallback otherwise.
 glass = true
@@ -14,6 +20,8 @@ density = "normal"
 quick_launch = false
 # Requires the optional compile-time status feature; no probes while off.
 status = false
+# Optional on-demand Bluetooth battery details; feature-gated.
+bluetooth = false
 # v0.7 replacement is primary-only; keep false. True parses for old configs but --replace-bar rejects it.
 hide_secondary = false
 [modules]

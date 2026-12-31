@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use shell_core::{parse_cli, Cli, Mode};
 use std::{error::Error, process::ExitCode};
-const HELP:&str="lite-shell 0.7.1\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporary primary tray replacement; guarded work area\n  --restore            restore the running session or perform safe recovery\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
+const HELP:&str="lite-shell 0.8.1\n  --try                overlay; native taskbar stays visible (default)\n  --replace-bar        temporary primary tray replacement; guarded work area\n  --restore            restore the running session or perform safe recovery\n  --fm [LOCAL_PATH]    open the separate file browser\n  --config <PATH>      strict local TOML; never enables replacement\n  --check-config <PATH>  validate local TOML, no GUI\n  --print-default-config write default TOML to stdout, no GUI\n  --help | --version\nExit using the bar's Exit button or Ctrl+C in its console.";
 fn main() -> ExitCode {
     match parse_cli(std::env::args_os().skip(1))
         .map_err(Box::<dyn Error>::from)
@@ -226,6 +226,14 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                 if cfg.status && !cfg!(feature = "status") {
                     return Err("status=true requires a build with --features status; set status=false or rebuild".into());
                 }
+                if cfg.bluetooth && !cfg!(feature = "bluetooth") {
+                    return Err("bluetooth=true requires a build with --features bluetooth; set bluetooth=false or rebuild".into());
+                }
+                let replace = matches!(c.mode, Mode::Replace);
+                if cfg.auto_hide && !replace {
+                    eprintln!("auto_hide applies only to explicit --replace-bar; --try remains a visible overlay.");
+                }
+
                 let instance = match shell_platform::Instance::acquire() {
                     Ok(instance) => instance,
                     Err(e) => {
@@ -251,6 +259,10 @@ fn native(c: Cli) -> std::result::Result<(), Box<dyn Error>> {
                     cfg.glass && cfg.theme != shell_core::Theme::Contrast,
                     cfg.layout,
                     cfg.window_style,
+                    cfg.accent,
+                    cfg.auto_hide && replace,
+                    cfg.animations,
+                    cfg.bluetooth,
                 )?;
                 Ok(())
             }

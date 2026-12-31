@@ -1,10 +1,10 @@
-# Kiểm thử v0.7.2 trên Windows thật
+# Kiểm thử v0.8.1 trên Windows thật
 
 Các bước dưới đây là checklist cần thực hiện, **chưa phải kết quả kiểm thử trên Windows**. Build x64 và test portable có trong BUILD_REPORT.md. Không cần admin. Dùng thư mục local đáng tin cậy; không đặt app thành shell đăng nhập hoặc Startup. Chuẩn bị sẵn terminal thứ hai với lệnh `lite-shell.exe --restore` trước khi thử thay thế.
 
 ## 0. Tái hiện hai lỗi người dùng đã báo
 
-Windows 11 build 26300, màn 2880×1800, scale 200%. Bắt đầu bằng `--try`. Đóng mọi lite-shell/FM instance lần trước. Đọc-only work area trước khi chạy replacement; chuẩn bị terminal thứ hai để --restore. Khi v0.7.2 bị từ chối, giữ nguyên console diagnostic (giai đoạn send request / await READY / validate READY journal / send GO / await ACTIVE / restore và exit code), không ép work area. Lỗi timeout trước GO ở v0.7.0 phù hợp với việc buffered stdin đã đọc trước request; regression tests Linux tái hiện giao dịch pipe tương đương, không phải Windows runtime. Nếu vẫn timeout ở v0.7.2, giai đoạn lỗi mới là bằng chứng cần gửi.
+Windows 11 build 26300, màn 2880×1800, scale 200%. Bắt đầu bằng `--try`. Đóng mọi lite-shell/FM instance lần trước. Đọc-only work area trước khi chạy replacement; chuẩn bị terminal thứ hai để --restore. Khi v0.8.1 bị từ chối, giữ nguyên console diagnostic (giai đoạn send request / await READY / validate READY journal / send GO / await ACTIVE / restore và exit code), không ép work area. Lỗi timeout trước GO ở v0.7.0 phù hợp với việc buffered stdin đã đọc trước request; regression tests Linux tái hiện giao dịch pipe tương đương, không phải Windows runtime. Nếu vẫn timeout ở v0.8.1, giai đoạn lỗi mới là bằng chứng cần gửi.
 
 Mở FM từ terminal bằng đường dẫn thật (thay ví dụ bằng folder đang tồn tại):
 
@@ -39,9 +39,9 @@ Mở hai lần: dark mặc định và `--theme light`; lần sau đóng instanc
 
 Chụp ảnh cả dock và FM lúc đang maximized sau bước 3 để thấy mép dưới.
 
-### Deep Search (v0.7.2)
+### Deep Search (v0.8.1 BFS)
 
-Tạo thư mục thử local riêng dưới Documents, có tên tiếng Việt, khoảng trắng, hai thư mục con chứa cùng tên file TXT và một thư mục tên khớp từ khóa. Không dùng thư mục hệ thống, ổ mạng hoặc dữ liệu lạ.
+Tạo thư mục thử local riêng dưới Documents, có tên tiếng Việt, khoảng trắng, hai thư mục con chứa cùng tên file TXT và một thư mục tên khớp từ khóa. Không dùng thư mục hệ thống, ổ mạng hoặc dữ liệu lạ. Tạo nhánh nhiều tầng với nhiều file trống trong folder thử và folder nông `Users\Asus`; kiểm hit nông xuất hiện trước hit sâu và ngay khi traversal còn chạy (discovery order), không tự resort/clear selection lúc kết thúc. Sort theo cột sau khi tìm xong. Thử đúng phản hồi đã báo: mở `C:\`, gõ `Asus`, Enter; xem progress/partial/skip và `Users\Asus` nếu tồn tại. Không hứa tìm hết ổ; thu hẹp `C:\Users` nếu chạm cap. Không tạo/xóa file ở hệ thống để thử policy.
 
 1. Mở folder gốc trong FM. Gõ từ khóa vào Filter: chỉ mục ở tầng hiện tại được lọc, không hiện tệp chỉ có ở thư mục con; không hiện tiến độ deep.
 2. Giữ focus Filter, Enter: tìm tên đệ quy, status báo tiến độ sau đó số kết quả/skip/error/truncation; đường dẫn tương đối giúp phân biệt hai file cùng tên. Open file TXT vô hại, Copy name, Copy path, Show in Explorer phải đúng kết quả đã chọn; thử mở thư mục con từ list kết quả.
@@ -73,7 +73,15 @@ Thực hiện lần lượt và lưu kết quả:
 
 Ưu tiên nguyên tắc không đụng vào vùng mới của màn khác hoặc ứng dụng khác hơn ép khôi phục sai. Báo lỗi nếu hai RECT khác nhau sau khi đã ổn định. Không suy diễn restore thành công chỉ từ ảnh hay exit code.
 
-## 4. Resource & RAM (chưa đo v0.7.2)
+### V0.8 tùy chọn và flyout
+
+- Config thử: `accent="purple"`, `animations=true`, `quick_launch=true`, `status=true`, tùy chọn `bluetooth=true` nếu feature build hỗ trợ. Chạy an toàn --try trước. Hover/press/active phản hồi ngắn, không animation liên tục khi idle; Windows Accessibility → Animation effects off phải giảm/tắt animation. Thử sáu accent, density, DPI, full layout toàn cạnh.
+- Click clock/status: panel chỉ tạo khi mở, Escape/click ngoài đóng, calendar đúng ngày/tháng. Kiểm volume hiện actual default endpoint, +/- hoặc mute chỉ đổi khi click (có thiết bị âm thanh thật); không đặt giá trị khi mở panel. Nếu không có endpoint, báo unavailable. Bluetooth false không probe periodic; true chỉ property cache local, không pair/discover; thiết bị chưa chắc connected không hiện. Unknown/missing không suy thành 0% hoặc 100%.
+- Quick Launch search pin/cửa sổ snapshot, Enter focus/launch đúng mục đã hiển thị, stale window bị từ chối, Esc đóng. Không tự chạy input tự do. Task Manager theo dõi flyout open/close lặp nhiều lần và idle.
+- Normal replacement: dùng check-workarea.ps1 so trước/sau; density normal dự kiến reserve khoảng 48–52 logical DIP, full width. Auto-hide (chỉ thử khi có recovery sẵn): config `auto_hide=true` + --replace-bar, actual work area có 0 reserve tăng thêm cho dock, bên khác nguyên margin. Rê vào vùng cạnh để hiện, rời dock để ẩn, mở flyout vẫn thao tác được, không SPI khi reveal/hide. Xác nhận chuyển động dọc tối đa 8 DIP/150 ms vẫn trong vùng đã xác thực, reentry dừng hide, không chọn nhầm target khi đang trượt. Animation effects off/animations=false hiện/ẩn trực tiếp; edge sensor hiện xuyên suốt chuyển động. Chuyển monitor/DPI, exit/Ctrl+C/--restore và kill riêng UI trong VM kiểm recovery. Nếu edge reveal không đáng tin, thoát --restore, không cố ép. Không dùng EXE cũ để đọc record height 0; restore bằng 0.8 trước downgrade.
+- FM duplicate: mở một instance, thử chạy lần thứ hai với local path khác, phải báo instance tồn tại và exit 3 (không điều khiển cửa sổ cũ). Đóng instance, chạy lại exact D:\... thật; startup path hiển thị/đọc lại chính xác. Kết quả lần chạy người dùng trước đây có thể là duplicate, không kết luận nguyên nhân Windows nếu chưa tái hiện.
+
+## 4. Resource & RAM (chưa đo v0.8.1)
 
 - Task Manager Details: thêm Private working set, Commit size, Handles, Threads, USER objects, GDI objects.
 - Idle 60 giây; hover icon/menu 100 lần; mở/đóng 20 cửa sổ; phân trang; bật/tắt status qua restart; resize, đổi DPI và theme; mở/đóng FM 20 vòng. Quan sát giá trị quay về plateau, ghi rõ thời lượng/số thao tác. HICON thuộc USER objects.

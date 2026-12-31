@@ -2,7 +2,7 @@
 //! and white scratch DIBs, so RGB coverage can be recovered without treating
 //! GDI's undefined alpha bytes as opacity. Neither surface is layered.
 use super::{draw_contents, glass_layers, Frame, TipCandidate};
-use crate::composite::Surface;
+use crate::{animation::Visual, composite::Surface};
 use shell_platform::pixels::{checked_pixel_len, premultiply, rounded_coverage};
 use std::{
     cell::RefCell,
@@ -102,7 +102,13 @@ unsafe fn solid(dc: HDC, w: i32, h: i32, color: u32) -> io::Result<()> {
         Ok(())
     }
 }
-pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Vec<TipCandidate>> {
+pub unsafe fn glass(
+    target: HDC,
+    w: i32,
+    h: i32,
+    frame: &Frame,
+    visuals: &[Visual],
+) -> io::Result<Vec<TipCandidate>> {
     BUFFERS.with(|b| {
         let mut bufs = b.borrow_mut();
         if bufs.as_ref().is_none_or(|p| p.w != w || p.h != h) {
@@ -112,9 +118,9 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
         }
         let pair = bufs.as_mut().expect("created bounds");
         solid(pair.black.dc, w, h, 0)?;
-        let clipped = draw_contents(pair.black.dc, frame, true, true);
+        let clipped = draw_contents(pair.black.dc, frame, true, true, visuals);
         solid(pair.white.dc, w, h, 0xffffff)?;
-        draw_contents(pair.white.dc, frame, false, true);
+        draw_contents(pair.white.dc, frame, false, true, visuals);
         if GdiFlush() == 0 {
             return Err(io::Error::other("GDI flush failed"));
         }
@@ -124,7 +130,7 @@ pub unsafe fn glass(target: HDC, w: i32, h: i32, frame: &Frame) -> io::Result<Ve
         let black = slice::from_raw_parts_mut(pair.black.bits, pair.black.len);
         let white = slice::from_raw_parts(pair.white.bits, pair.white.len);
         let mut surface = Surface::for_row(w, h, frame.radius, frame.palette.bg, frame.dark, 0);
-        let layers = glass_layers(frame);
+        let layers = glass_layers(frame, visuals);
         let mut layer_index = 0usize;
         for (i, (black, white)) in black.iter_mut().zip(white.iter()).enumerate() {
             let x = (i % (w as usize)) as i32;

@@ -28,6 +28,7 @@ thread_local! {
     static LIST_HWND:Cell<HWND>=const{Cell::new(null_mut())};
     static SORT:Cell<Sort>=const{Cell::new(Sort{key:SortKey::Name,descending:false})};
     static DEEP_SCOPE:Cell<bool>=const{Cell::new(false)};
+    static SORT_ACTIVE:Cell<bool>=const{Cell::new(true)};
 }
 pub struct SkinGuard {
     brushes: [HBRUSH; 6],
@@ -122,6 +123,7 @@ pub fn attach_list(list: HWND) -> io::Result<HWND> {
 }
 pub fn set_sort(sort: Sort) {
     SORT.with(|c| c.set(sort));
+    SORT_ACTIVE.with(|c| c.set(true));
     let header = HEADER_HWND.with(Cell::get);
     if !header.is_null() {
         unsafe {
@@ -131,6 +133,7 @@ pub fn set_sort(sort: Sort) {
 }
 pub fn set_deep_scope(enabled: bool) {
     DEEP_SCOPE.with(|d| d.set(enabled));
+    SORT_ACTIVE.with(|c| c.set(!enabled));
     let h = HEADER_HWND.with(Cell::get);
     if !h.is_null() {
         unsafe {
@@ -139,6 +142,14 @@ pub fn set_deep_scope(enabled: bool) {
     }
 }
 fn header_text(index: usize, sort: Sort) -> &'static str {
+    if !SORT_ACTIVE.with(Cell::get) {
+        return match index {
+            0 => "Relative path",
+            1 => "Size",
+            2 => "Modified UTC",
+            _ => "",
+        };
+    }
     if index == 0 && DEEP_SCOPE.with(Cell::get) {
         return match (sort.key, sort.descending) {
             (SortKey::Name, false) => "Relative path ↑",

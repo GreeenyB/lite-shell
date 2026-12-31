@@ -1,3 +1,13 @@
-PASS: status APIs absent from ordinary compile-off shell
-	000a69e8  <none>  0000  GetSystemPowerStatus
-	000a69f8  <none>  0000  GlobalMemoryStatusEx
+Ordinary bar+fm build: status/audio/BT compile features disabled.
+PASS absent GetSystemPowerStatus
+PASS absent GlobalMemoryStatusEx
+PASS absent CoCreateInstance
+PASS absent SetupDiGetClassDevsW
+PASS absent SetupDiGetDevicePropertyW
+Shipped build: status/audio/BT compile features enabled (status/BT runtime config false by default).
+PASS present GetSystemPowerStatus
+PASS present GlobalMemoryStatusEx
+PASS present CoCreateInstance
+PASS present SetupDiGetClassDevsW
+PASS present SetupDiGetDevicePropertyW
+Static import presence/absence is not a RAM/Windows runtime test.

@@ -6,7 +6,12 @@ fn main() {
         .and_then(|a| shell_fm::run(a.start, a.favorites, a.theme, a.glass));
     if let Err(e) = res {
         shell_fm::show_error(&e.to_string());
-        std::process::exit(1);
+        // Preserve a distinct actionable result for an already-open session.
+        std::process::exit(if e.kind() == std::io::ErrorKind::AlreadyExists {
+            3
+        } else {
+            1
+        });
     }
 }
 #[cfg(not(windows))]
